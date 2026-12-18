@@ -11,9 +11,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Off My Back">
 <title>Off My Back</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700;12..96,800&display=swap" rel="stylesheet">
+<!-- Where this page may load from and send to: itself, the sync service, and Google Apps Script for the optional Gmail sync. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://card-hunt.areasmina.workers.dev https://script.google.com https://script.googleusercontent.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<link rel="preload" href="fonts/bricolage-latin.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 :root{
   --bg:#eef1f5; --surface:#ffffff; --ink:#1c2230; --muted:#5d6678; --line:#d5dae3;
@@ -54,6 +54,10 @@
 .sw-inline{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px}
 *,*::before,*::after{box-sizing:border-box}
 html{scroll-padding-top:env(safe-area-inset-top,0px)}
+/* Bricolage Grotesque (SIL Open Font License, see fonts/OFL.txt), served from this site so no font service sees each visit. */
+@font-face{font-family:"Bricolage Grotesque";font-style:normal;font-weight:200 800;font-display:swap;src:url(fonts/bricolage-latin-ext.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Bricolage Grotesque";font-style:normal;font-weight:200 800;font-display:swap;src:url(fonts/bricolage-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+.sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 "Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bg)}
 h1,h2,h3,.num{font-family:"Bricolage Grotesque","Source Sans 3",system-ui,sans-serif}
@@ -191,6 +195,20 @@ nav.tabs button[aria-current="page"]{color:var(--pine);border-top-color:var(--pi
 .qstats span{display:block;font-size:.78rem;color:var(--muted)}
 .qstats strong{display:block;font-variant-numeric:tabular-nums;font-size:1.02rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cycle{background:var(--bg);border-radius:12px;padding:12px;margin:10px 0 4px}
+.spcal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-top:6px}
+.spcal .dow{text-align:center;font-size:.72rem;color:var(--muted);padding-bottom:2px}
+.spcal button{all:unset;box-sizing:border-box;cursor:pointer;border-radius:10px;min-height:48px;padding:5px 2px 4px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:space-between;background:color-mix(in srgb,var(--pine) calc(var(--h,0) * 70%),var(--bg));transition:transform .15s ease,box-shadow .15s}
+.spcal button:focus-visible{outline:3px solid var(--pine);outline-offset:1px}
+.spcal button .dn{font-size:.78rem;color:var(--muted)}
+.spcal button .da{font-size:.74rem;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
+.spcal button.hot .dn,.spcal button.hot .da{color:var(--on-pine)}
+.spcal button.sel{box-shadow:0 0 0 2px var(--ink) inset}
+.spcal button.today .dn{font-weight:800}
+.spcal button.future{opacity:.35;cursor:default}
+.spcal .pad{min-height:48px}
+.heatkey{display:flex;align-items:center;gap:6px;font-size:.78rem;color:var(--muted);margin:8px 0 2px}
+.heatkey i{display:inline-block;width:46px;height:8px;border-radius:99px;background:linear-gradient(90deg,var(--bg),var(--pine));border:1px solid var(--line)}
+.plan{background:var(--bg);border-radius:12px;padding:12px;margin:10px 0 4px}
 .cycle h4{margin:0 0 2px;font-size:.92rem}
 .cycle .meter{height:8px;position:relative;overflow:visible}
 .cycle .meter i{transition:width .8s cubic-bezier(.2,.7,.2,1)}
@@ -958,9 +976,11 @@ function render(){
   if (tab === 'settings') renderSettings();
   const sec = $('#tab-' + tab);
   if ((state.debts.length || state.bills.length) && tab !== 'settings') sec.insertAdjacentHTML('afterbegin', tipHtml(grp) + segHtml(tab));
+  sec.insertAdjacentHTML('afterbegin', `<h2 class="sr-only">${SCREEN_NAME[tab] || ''}</h2>`);
   afterRender(sec);
 }
 
+const SCREEN_NAME = {overview:'Home', spend:'Spending this month', months:'Monthly reports', plan:'Payoff plan', budget:'Budget', debts:'My debts', settings:'Settings'};
 /* Months lives inside Spending, Plan inside Debts. */
 const GROUP = {months:'spend', plan:'debts'};
 const SEGS = {spend:[['spend','This month'],['months','Monthly reports']], debts:[['debts','My debts'],['plan','Payoff plan']]};
@@ -1040,7 +1060,7 @@ const weekdayLabel = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-C
 function forecastChart(fc){
   const W = 320, H = 110, pad = 10;
   const vals = fc.pts.map(p => p.bal), max = Math.max(...vals, 0), min = Math.min(...vals, 0), span = (max - min) || 1;
-  const x = d => d / fc.days * W, y = v => pad + (max - v) / span * (H - pad * 2);
+  const x = d => Math.min(W, Math.max(0, d / fc.days * W)), y = v => pad + (max - v) / span * (H - pad * 2);
   const line = fc.pts.map((p,i) => (i ? 'L' : 'M') + x(p.d).toFixed(1) + ' ' + y(p.bal).toFixed(1)).join(' ');
   const lowPt = fc.pts.reduce((a,b) => b.bal < a.bal ? b : a, fc.pts[0]);
   return `<svg class="chart" viewBox="0 -4 ${W} ${H + 14}" role="img" aria-label="Chequing over the next 30 days, lowest ${fmt0.format(fc.low)}">
@@ -1311,6 +1331,7 @@ function renderOverview(){
 
   /* 2. Anything that needs you now */
   if (/^Added/.test(syncNote)) h += `<div class="panel move"><p>${esc(syncNote)}</p><div class="btns"><button class="btn" data-tab="spend">See purchases</button></div></div>`;
+  h += backupNudge();
   if (pending.length) h += `<div class="panel move"><h3>${pending.length} new purchase${pending.length === 1 ? '' : 's'} from your phone</h3><div class="btns"><button class="btn primary" data-act="review">Review and add</button></div></div>`;
   const dups = spotChecks().dups;
   if (dups.length) h += `<div class="panel move"><h3>${dups.length === 1 ? 'Possible double charge' : dups.length + ' possible double charges'}</h3><p class="small">${dupLine(dups[0])}.</p><div class="btns"><button class="btn primary" data-tab="spend">Check it</button><button class="btn" data-act="spot-ok" data-k="${esc(dups[0].k)}">It’s fine</button></div></div>`;
@@ -1651,6 +1672,26 @@ function cardCycle(ms, t0){
   const len = Math.max(1, daysBetween(Li, isoDay(N))), gone = daysBetween(Li, ti);
   return {L:Li, N:isoDay(N), due: due && isoDay(due), nextDue: nextDue && isoDay(nextDue), past: !!due && t > due, cycle, count: charges.length, paid, stmt, left, full, minDue, minLeft, pct: Math.min(100, gone / len * 100), daysLeft: len - gone, auto: !!(pd && pd.autopay !== false), prevDue: prevDue && isoDay(prevDue), prevMissed};
 }
+/* Payment plan (instalments): N equal payments. Payments left come from the balance, so logging or autopaying one moves it on. */
+function planInfo(d, t0){
+  const count = n(d.planCount), per = n(d.minPay), bal = n(d.balance);
+  if (!count || per <= 0) return null;
+  const left = bal <= 0.005 ? 0 : Math.min(count, Math.ceil(bal / per - 0.005)), made = count - left, t = t0 || today();
+  let next = null, last = null;
+  if (left && d.payDay){
+    next = dayOfMonth(t.getFullYear(), t.getMonth(), d.payDay);
+    if (next < t || (d.lastAuto && d.lastAuto >= isoDay(next))) next = dayOfMonth(t.getFullYear(), t.getMonth() + 1, d.payDay);
+    last = dayOfMonth(next.getFullYear(), next.getMonth() + left - 1, d.payDay);
+  }
+  return {count, per, left, made, bal, next: next && isoDay(next), last: last && isoDay(last)};
+}
+function planHtml(d){
+  const p = planInfo(d); if (!p) return '';
+  const yr = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-CA', {month:'short', day:'numeric', year:'numeric'});
+  return `<div class="plan"><div class="row"><h4 style="margin:0">Payment plan</h4><span class="small"><b>${p.made} of ${p.count}</b> paid</span></div>
+    <div class="meter thin" role="progressbar" aria-label="Payments made in the plan" aria-valuenow="${p.made}" aria-valuemin="0" aria-valuemax="${p.count}"><i style="width:${(p.made / p.count * 100).toFixed(1)}%;background:${debtColor(d)}"></i></div>
+    <p class="small" style="margin:6px 0 0">${p.left ? `${p.left} payment${p.left === 1 ? '' : 's'} of ${fmt.format(p.per)} left, ${fmt.format(p.bal)} in all.` : 'All paid. You can delete this plan.'}${p.next ? ` Next ${dayLabel(p.next)}${p.left > 1 ? `, last one ${yr(p.last)}` : ''}.` : p.left ? ' Add the due day to see when it ends.' : ''}</p></div>`;
+}
 function cycleHtml(ms){
   const c = cardCycle(ms);
   if (!c){
@@ -1710,7 +1751,7 @@ function renderDebts(){
   if (hd) h = debtPill(hd.shown, hd.total + hd.everyday) + h;
   h += `<div class="btns">${due ? '' : '<button class="btn primary" data-act="balance-check">Update all balances</button>'}<button class="btn" data-act="add-debt">Add a debt</button></div>
   ${state.lastCheck ? `<p class="hint">Last balance check: ${ymToDate(state.lastCheck).toLocaleDateString('en-CA',{month:'long',year:'numeric'})}</p>` : ''}<div class="folds" style="margin-top:14px">`;
-  const subOf = d => d.payInFull ? 'Paid in full monthly' : d.inBudget ? `${n(d.apr)}% loan, in your bills` : d.promoEnd && promoActive(d,new Date()) ? `0% until ${mLabel(ymToDate(d.promoEnd))}` : `${rateAt(d,new Date())}% interest`;
+  const subOf = d => planInfo(d) ? (planInfo(d).left ? `Plan: ${planInfo(d).made} of ${planInfo(d).count} paid` : 'Plan paid off') : d.payInFull ? 'Paid in full monthly' : d.inBudget ? `${n(d.apr)}% loan, in your bills` : d.promoEnd && promoActive(d,new Date()) ? `0% until ${mLabel(ymToDate(d.promoEnd))}` : `${rateAt(d,new Date())}% interest`;
   h += debts.map(d => {
     if (d.members) return groupFold(d, maxBal, subOf);
     const unset = d.promoEnd && (d.postApr === '' || d.postApr == null);
@@ -1724,7 +1765,7 @@ function renderDebts(){
       </div>
       ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}
       ${unset ? `<p class="note">Add the rate after 0% ends. Until then the plan assumes ${state.assumedPostApr}%.</p>` : ''}
-      ${cycleHtml([d])}
+      ${planHtml(d)}${d.planCount ? '' : cycleHtml([d])}
       <div class="btns"><button class="btn small primary" data-pay="${d.id}">Log payment</button>
       ${!d.payInFull && n(d.balance) > 0 ? `<button class="btn small" data-transfer="${d.id}">Move to 0% offer</button>` : ''}
       <button class="btn small" data-edit-debt="${d.id}">Edit</button></div>`;
@@ -1803,7 +1844,7 @@ function editPaycheque(pid){
 /* ---------- settings ----------
    Saved in state.settings, so they follow you to every synced device and into backups.
    Notifications are switched on per device (each browser asks its own permission), so that one lives in localStorage. */
-const SET_DEFAULT = () => ({report:{am:true, amAt:'08:00', pm:true, pmAt:'21:00', days:'daily', hide:false, show:{spend:true, debt:true, bills:true, cheq:true}}, lowCheq:100, theme:'auto', motion:'auto'});
+const SET_DEFAULT = () => ({report:{am:true, amAt:'08:00', pm:true, pmAt:'21:00', wk:true, wkAt:'18:00', days:'daily', hide:false, show:{spend:true, debt:true, bills:true, cheq:true}}, lowCheq:100, theme:'auto', motion:'auto'});
 function cfg(){
   const d = SET_DEFAULT(), s = (state && state.settings) || {}, sr = s.report || {};
   const report = Object.assign({}, d.report, sr, {show: Object.assign({}, d.report.show, sr.show || {})});
@@ -1832,14 +1873,16 @@ function applyLook(){
    2. a notification, shown by this page while it's open or in a background tab, and by the service worker
       through Periodic Background Sync where the browser supports it (Chrome/Edge on Android and desktop, installed app),
    3. a repeating calendar event (.ics) with an alarm, which is the only exact, works-when-closed option on iPhone. */
-const SLOT_NAME = {am:'Morning check-in', pm:'Evening check-in'};
+const SLOT_NAME = {am:'Morning check-in', pm:'Evening check-in', wk:'Sunday recap'};
 const hm = s => { const m = /^(\d\d):(\d\d)$/.exec(s || ''); return m && +m[1] < 24 && +m[2] < 60 ? [+m[1], +m[2]] : null; };
 const dayOk = (d, days) => { const w = d.getDay(); return days === 'weekdays' ? w > 0 && w < 6 : days === 'weekends' ? (w === 0 || w === 6) : true; };
 const addDays = (d, k) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + k);
 function slotsAround(){
   const r = cfg().report, out = [], t = today();
   for (let k = -1; k <= 1; k++){
-    const d = addDays(t, k); if (!dayOk(d, r.days)) continue;
+    const d = addDays(t, k);
+    if (d.getDay() === 0 && r.wk){ const x = hm(r.wkAt); if (x) out.push({key: isoDay(d) + '-wk', kind:'wk', iso: isoDay(d), at: new Date(d.getFullYear(), d.getMonth(), d.getDate(), x[0], x[1]).getTime()}); }
+    if (!dayOk(d, r.days)) continue;
     ['am','pm'].forEach(kind => { const x = r[kind] && hm(r[kind + 'At']); if (!x) return; out.push({key: isoDay(d) + '-' + kind, kind, iso: isoDay(d), at: new Date(d.getFullYear(), d.getMonth(), d.getDate(), x[0], x[1]).getTime()}); });
   }
   return out.sort((a,b) => a.at - b.at);
@@ -1873,7 +1916,30 @@ function spendFor(iso, ahead, a, tp, word){
     text: over ? `${fmt.format(-per)} over ${word}’s allowance.` : `${fmt.format(per)} to spend ${word}${!ahead ? `, ${fmt0.format(Math.max(0, a.weekLeft))} left this week` : sameMonth ? '' : ', a new month'}.`};
 }
 /* The check-in itself: a headline for the notification title and a few labelled lines. Plain text throughout. */
+/* Sunday recap: the last 7 days of everyday spending against the weekly target, what went to debt, and the week ahead. */
+function weekReport(){
+  const t0 = today(), from = isoDay(addDays(t0, -6)), to = isoDay(t0), pFrom = isoDay(addDays(t0, -13)), pTo = isoDay(addDays(t0, -7));
+  const every = new Set(state.bills.filter(isEverydayBudget).map(b => b.id)), target = sum(state.bills.filter(isEverydayBudget), b => n(b.amount)) * 12 / 52;
+  const buys = (a, b) => state.tx.filter(t => t.date >= a && t.date <= b && t.src !== 'bill' && (every.has(t.cat) || t.cat === 'other'));
+  const wk = buys(from, to), spent = Math.round(sum(wk, t => n(t.amount)) * 100) / 100, prev = Math.round(sum(buys(pFrom, pTo), t => n(t.amount)) * 100) / 100;
+  const lines = [], L = (k, mood, label, text) => lines.push({k, mood, label, text});
+  const byCat = {}; wk.forEach(t => byCat[t.cat] = (byCat[t.cat] || 0) + n(t.amount));
+  const topCat = Object.entries(byCat).sort((a,b) => b[1] - a[1])[0];
+  if (target > 0){
+    const over = spent - target;
+    L('spend', over > 0.005 ? 'bad' : 'good', 'This week', `${fmt.format(spent)} on everyday spending, ${over > 0.005 ? fmt.format(over) + ' over' : fmt.format(-over) + ' under'} your ${fmt0.format(target)} weekly target.${prev ? ` Last week: ${fmt.format(prev)}.` : ''}${topCat && topCat[1] > 0 ? ` Most went to ${catLabel(topCat[0])} (${fmt0.format(topCat[1])}).` : ''}`);
+  } else L('spend', 'info', 'This week', `${fmt.format(spent)} spent.${prev ? ` Last week: ${fmt.format(prev)}.` : ''}`);
+  const paid = Math.round(sum(state.log.filter(l => l.date >= from && l.date <= to && n(l.amount) > 0 && /^Paid /.test(l.text || '')), l => n(l.amount)) * 100) / 100;
+  const charged = Math.round(sum(state.tx.filter(t => t.date >= from && t.date <= to && (d => d && !d.payInFull && !d.inBudget)(debtOf(t))), t => n(t.amount)) * 100) / 100;
+  if (state.debts.length) L('debt', paid >= charged ? 'good' : 'warn', 'Debt', `You paid ${fmt.format(paid)} toward debt${charged > 0.005 ? ` and put ${fmt.format(charged)} of new charges on cards you carry a balance on` : ' and added no new card debt'}.`);
+  const ahead = upcomingEvents(7).filter(e => e.date > to), out = ahead.filter(e => e.amt < 0), inn = ahead.filter(e => e.amt > 0);
+  L('bills', 'info', 'Week ahead', out.length || inn.length ? [out.length ? `${out.length} bill${out.length === 1 ? '' : 's'} due, ${fmt.format(-sum(out, e => e.amt))} in all` : 'No bills due', inn.length ? `payday ${weekdayLabel(inn[0].date)} (+${fmt.format(inn[0].amt)})` : ''].filter(Boolean).join(', ') + '.' : 'Nothing scheduled.');
+  const bd = backupAge(); if (bd == null || bd > 30) L('backup', 'warn', 'Backup', bd == null ? 'You haven’t exported a backup yet. Settings → Export data saves one file with everything.' : `Last backup was ${bd} days ago. Export a fresh one from Settings.`);
+  const headline = `${fmt0.format(spent)} spent this week`;
+  return {kind:'wk', title: `Sunday recap: ${headline}${paid ? ', ' + fmt0.format(paid) + ' to debt' : ''}`, headline, lines, status: homeStatus(), body: lines.slice(0, 3).map(l => l.text).join('\n')};
+}
 function buildReport(kind, ahead){
+  if (kind === 'wk') return weekReport();
   const show = cfg().report.show, st = homeStatus(), a = allowance(), tp = tripAllowance();
   /* ahead = 1 is tomorrow morning's check-in worked out tonight, for the service worker: it's read tomorrow, so it says "today". */
   const t0 = today(), dIso = isoDay(addDays(t0, ahead || 0)), tIso = isoDay(t0), viewIso = kind === 'am' ? dIso : tIso;
@@ -1936,6 +2002,7 @@ function checkinCard(){
   const r = buildReport(s.kind, 0);
   return `<div class="panel checkin"><button class="ci-main" data-act="checkin-open" data-kind="${s.kind}"><span class="ci-ic" aria-hidden="true">${s.kind === 'am'
     ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>'
+    : s.kind === 'wk' ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16" rx="3"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4M7.5 14h3M7.5 17h6"/></svg>'
     : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>'}</span>
     <span class="ci-t"><strong>${SLOT_NAME[s.kind]}</strong><span class="small muted">${esc(r.headline || r.status.verdict)}. Tap to see it.</span></span></button>
     <button class="ci-x" data-act="checkin-dismiss" data-key="${s.key}" aria-label="Dismiss the ${SLOT_NAME[s.kind].toLowerCase()}">×</button></div>`;
@@ -2033,7 +2100,15 @@ function icsCheckins(){
       'SUMMARY:' + icsText(`Off My Back: ${SLOT_NAME[kind].toLowerCase()}`), 'URL:' + url, 'DESCRIPTION:' + icsText(`How am I doing? Open ${url}`),
       'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsText(SLOT_NAME[kind]), 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
   });
-  if (lines.length === 4){ toast('Turn on a morning or evening check-in first'); return; }
+  const wx = r.wk && hm(r.wkAt);
+  if (wx){
+    let d = today(); while (d.getDay() !== 0) d = addDays(d, 1);
+    const p2 = v => String(v).padStart(2, '0');
+    lines.push('BEGIN:VEVENT', 'UID:omb-checkin-wk@offmyback', 'DTSTAMP:' + stamp, `DTSTART:${icsDate(isoDay(d))}T${p2(wx[0])}${p2(wx[1])}00`, 'DURATION:PT5M', 'RRULE:FREQ=WEEKLY;BYDAY=SU',
+      'SUMMARY:' + icsText('Off My Back: Sunday recap'), 'URL:' + url, 'DESCRIPTION:' + icsText(`Your week in money. Open ${url}`),
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsText('Sunday recap'), 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
+  }
+  if (lines.length === 4){ toast('Turn on a check-in first'); return; }
   lines.push('END:VCALENDAR');
   offerFile('off-my-back-check-ins.ics', lines.join('\r\n'));
 }
@@ -2060,6 +2135,7 @@ function renderSettings(){
     <p class="small muted" style="margin:0 0 4px">A quick look at how you’re doing: what you can spend, bills coming up, chequing and your debt.</p>
     ${timeRow('am', 'Morning', 'What you can spend today and what’s due')}
     ${timeRow('pm', 'Evening', 'How today went and what’s tomorrow')}
+    ${timeRow('wk', 'Sunday recap', 'Your week: spending against the target, debt paid, the week ahead')}
     ${row('How often', '', `<select data-set="report.days" aria-label="How often">${[['daily','Every day'],['weekdays','Weekdays'],['weekends','Weekends']].map(([v, l]) => `<option value="${v}" ${r.days === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
     <div class="btns"><button class="btn small primary" data-act="checkin-open">Show my check-in now</button></div>
     <p class="hint">${nx ? `Next: ${SLOT_NAME[nx.kind].toLowerCase()}, ${relDay(nx.iso, isoDay(today())).toLowerCase()} at ${new Date(nx.at).toLocaleTimeString('en-CA', {hour:'numeric', minute:'2-digit'})}` : 'Both check-ins are off.'}</p></div>`;
@@ -2078,6 +2154,10 @@ function renderSettings(){
     ${sw('report.show.cheq', r.show.cheq, 'Chequing forecast', 'Warns before it runs low')}
     ${sw('report.show.debt', r.show.debt, 'Debt standing', 'What you owe and the change since you started')}</div>`;
 
+  h += `<h2>Budget month</h2><div class="panel" style="margin-top:0">
+    ${row('Month starts on day', mStart() === 1 ? 'The 1st: calendar months' : `Spending runs from the ${mStart()}th to the ${mStart() - 1}${['th','st','nd','rd'][(mStart() - 1) % 10 > 3 || [11,12,13].includes(mStart() - 1) ? 0 : (mStart() - 1) % 10]} of the next month`, `<input type="number" inputmode="numeric" min="1" max="28" step="1" data-set="monthStart" value="${mStart()}" aria-label="Budget month starts on day">`)}
+    <p class="hint">Set it to the day you’re paid to line your budgets up with your pay. It changes the Spending screen: budgets, roll-over, the calendar and search. Home’s daily number and Monthly reports still use calendar months.</p></div>`;
+
   h += `<h2>Alerts</h2><div class="panel" style="margin-top:0">
     ${row('Low chequing warning', 'Warn me when chequing could drop below this in the next 30 days', `<input type="number" inputmode="decimal" min="0" step="10" data-set="lowCheq" value="${n(c.lowCheq)}" aria-label="Low chequing warning amount">`)}</div>`;
 
@@ -2086,6 +2166,13 @@ function renderSettings(){
     <p class="small muted" style="margin:0 0 4px">Purchases you make often. They show at the top of Log spending so you can fill it in with one tap.</p>
     ${bms.length ? bms.map(b => row(esc(b.desc) + ' · ' + fmt.format(n(b.amount)), esc(catLabel(b.cat)) + ' · ' + esc(methodLabel(b.method)), `<button class="btn small" data-act="bm-del" data-bid="${esc(b.id)}" aria-label="Remove ${esc(b.desc)}">Remove</button>`)).join('')
       : '<p class="small">None yet. Tick “Save as a bookmark” when you log a purchase.</p>'}</div>`;
+
+  const rk = Object.keys(state.rules || {}).sort();
+  h += `<h2>Auto-categorise</h2><div class="panel" style="margin-top:0">
+    <p class="small muted" style="margin:0 0 4px">When you pick a category for a place, the app remembers it for next time. Change or remove what it learned here.</p>
+    ${rk.length ? fold('set-rules', 'What the app learned', `${rk.length} place${rk.length === 1 ? '' : 's'}`, `<input type="search" id="rule-q" placeholder="Find a place" aria-label="Find a place" autocomplete="off" style="margin:4px 0 6px">
+      <div id="rule-list">${rk.map(k => `<div class="set" data-rname="${esc(k.toLowerCase())}"><span><span>${esc(k)}</span></span><span class="ctl"><select data-rule="${esc(k)}" aria-label="Category for ${esc(k)}">${categories().map(c => `<option value="${c.v}" ${c.v === state.rules[k] ? 'selected' : ''}>${esc(c.l)}</option>`).join('')}</select><button class="btn small" data-act="rule-del" data-rk="${esc(k)}" aria-label="Remove the rule for ${esc(k)}">×</button></span></div>`).join('')}</div>`, 'inline') : '<p class="small">Nothing learned yet.</p>'}
+    <div class="btns"><button class="btn small" data-act="rule-add">+ Add a rule</button></div></div>`;
 
   h += `<h2>Look and feel</h2><div class="panel" style="margin-top:0">
     ${row('Theme', '', seg('theme', c.theme, [['auto','Auto'],['light','Light'],['dark','Dark']], 'Theme'))}
@@ -2097,6 +2184,23 @@ function renderSettings(){
   h += `<p class="small muted" style="margin-top:22px">Off My Back runs in your browser and keeps your data on this device. It only leaves when you turn on sync or export a file.</p>`;
   el.innerHTML = h;
 }
+function addRule(){
+  openDialog('Add a rule', `<label for="r-n">When a purchase starts with</label><input id="r-n" name="name" required placeholder="Tim Hortons" autocomplete="off">
+    <p class="hint">The app looks at the first two words of the name, so “TIM HORTONS #123” matches.</p>
+    <label for="r-c">Put it in</label><select id="r-c" name="cat">${categories().map(c => `<option value="${c.v}">${esc(c.l)}</option>`).join('')}</select>`, 'Add rule', fd => {
+    const k = normKey(fd.get('name')); if (!k) return;
+    state.rules[k] = fd.get('cat');
+  });
+}
+document.addEventListener('input', e => {
+  if (e.target.id !== 'rule-q') return;
+  const q = e.target.value.trim().toLowerCase();
+  document.querySelectorAll('#rule-list [data-rname]').forEach(r => { r.style.display = q && !r.dataset.rname.includes(q) ? 'none' : ''; });
+});
+document.addEventListener('change', e => {
+  const k = e.target.dataset && e.target.dataset.rule; if (k == null) return;
+  state.rules[k] = e.target.value; save(); toast('Saved');
+});
 function afterSettings(){ applyLook(); scheduleCheckins(); }
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-set-toggle],[data-set-pick]'); if (!t) return;
@@ -2109,6 +2213,7 @@ document.addEventListener('change', e => {
   const v = e.target.value;
   if (/At$/.test(path)){ if (!hm(v)) return; setCfg(path, v); }
   else if (path === 'lowCheq') setCfg(path, Math.max(0, Math.round(n(v))));
+  else if (path === 'monthStart'){ const d = Math.round(n(v)); setCfg(path, d >= 2 && d <= 28 ? d : 1); spendMonth = null; }
   else if (path === 'report.days') setCfg(path, ['daily','weekdays','weekends'].includes(v) ? v : 'daily');
   else return;
   save(); afterSettings(); render(); toast('Saved');
@@ -2136,13 +2241,21 @@ function exportCSV(){
   offerFile('off-my-back-spending-' + isoDay(today()) + '.csv', rows.concat(sum2).map(r => r.map(csvCell).join(',')).join('\n'));
 }
 /* Folded "Your data" row next to sync, so export is easy to find. */
+/* Days since the last exported backup file, or null if there's never been one. */
+const backupAge = () => state.lastBackup ? daysBetween(state.lastBackup, isoDay(today())) : null;
+function backupNudge(){
+  if (GUEST || IN_CLAUDE || !(state.debts.length || state.tx.length)) return '';
+  const a = backupAge(); if (a != null && a <= 30) return '';
+  const snooze = LSX.get('omb-backup-later', ''); if (snooze && snooze > isoDay(today())) return '';
+  return `<div class="panel warn row"><div><h3>Time to save a backup</h3><p class="small muted">${a == null ? 'Your data lives only in this browser and the sync service. A backup file keeps a copy you control.' : `Your last backup was ${a} days ago.`}</p></div><span class="btns" style="margin:0;flex-wrap:nowrap"><button class="btn small primary" data-act="backup">Back up</button><button class="btn small" data-act="backup-later">Later</button></span></div>`;
+}
 function dataPanel(){
   return fold('b-data', 'Export your data', 'Backup file',
     `<p class="small">Export data saves everything in the tracker as one file (debts, purchases, bills, chequing, history). Keep it as a backup, restore it later, or compare it with your bank statements.</p>
     <div class="btns"><button class="btn small primary" data-act="backup">Export data</button><button class="btn small" data-act="export-csv">Spreadsheet</button><button class="btn small" data-act="restore">Restore backup</button></div>
-    ${backupNote ? `<p class="hint">${esc(backupNote)}</p>` : '<p class="hint">Exporting doesn’t change anything in the tracker.</p>'}`);
+    ${backupNote ? `<p class="hint">${esc(backupNote)}</p>` : `<p class="hint">${state.lastBackup ? `Last backup ${dayLabel(state.lastBackup)}${backupAge() ? ` (${backupAge()} day${backupAge() === 1 ? '' : 's'} ago)` : ' (today)'}. ` : 'No backup yet. '}Exporting doesn’t change anything in the tracker.</p>`}`);
 }
-function exportBackup(){ offerFile('off-my-back-backup-' + isoDay(today()) + '.json', JSON.stringify(state, null, 1)); }
+function exportBackup(){ if (!GUEST){ state.lastBackup = isoDay(today()); save(); } offerFile('off-my-back-backup-' + isoDay(today()) + '.json', JSON.stringify(state, null, 1)); }
 function restoreBackup(){
   if (GUEST){ toast('Not in guest mode'); return; }
   openDialog('Restore a backup', `<p class="small">Choose a backup file you saved from this tracker. It replaces everything here with the backup.</p><label for="rb-f">Backup file</label><input id="rb-f" type="file" accept=".json,application/json"><p class="hint" id="rb-m"></p>`, 'Restore', () => {
@@ -2496,6 +2609,9 @@ function debtForm(d){
   <label class="check"><input type="checkbox" name="autoFull" ${d.autoFull ? 'checked' : ''}> Autopay pays the full balance, not just the minimum</label>
   <p class="hint">With autopay on, the tracker lowers this balance and your chequing on that day. With it off, the payment shows in your upcoming list as a reminder.</p>
   <label class="check"><input type="checkbox" name="payInFull" ${d.payInFull ? 'checked' : ''}> I pay this card in full every month</label>
+  <label class="check"><input type="checkbox" name="plan" ${d.planCount ? 'checked' : ''}> It’s a payment plan: the same payment each month until it’s done (like Shop Pay or Affirm)</label>
+  <label for="f-pc">Number of payments in the plan</label><input id="f-pc" name="planCount" type="number" inputmode="numeric" min="1" max="120" value="${d.planCount ?? ''}">
+  <p class="hint">The monthly minimum above is the payment. The card then shows “3 of 6 paid” and when the last one is due.</p>
   <label for="f-note">Note</label><input id="f-note" name="note" value="${esc(d.note)}">
   <label>Colour</label><div class="cpick" role="radiogroup" aria-label="Colour">${Array.from({length:DEBT_SLOTS}, (_, i) => i + 1).map(c => `<label title="Colour ${c}"><input type="radio" name="color" value="${c}" ${(d.color || 0) === c ? 'checked' : ''}><span style="--dc:var(--c${c})"></span></label>`).join('')}</div>
   <p class="hint">Used for this debt everywhere: the bar, its card and the tag on its charges.</p>`;
@@ -2503,7 +2619,7 @@ function debtForm(d){
 function readDebt(fd, d){
   Object.assign(d, {name: fd.get('name').trim() || 'Debt', balance: n(fd.get('balance')), minPay: n(fd.get('minPay')), apr: n(fd.get('apr')),
     promoEnd: fd.get('promoEnd') || '', postApr: fd.get('postApr') === '' ? null : n(fd.get('postApr')),
-    inBudget: !!fd.get('inBudget'), payDay: (n(fd.get('payDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('payDay')))) : null), stmtDay: (n(fd.get('stmtDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('stmtDay')))) : null), autopay: !!fd.get('autopay'), autoFull: !!fd.get('autoFull'), payInFull: !!fd.get('payInFull'), note: fd.get('note').trim()});
+    inBudget: !!fd.get('inBudget'), payDay: (n(fd.get('payDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('payDay')))) : null), stmtDay: (n(fd.get('stmtDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('stmtDay')))) : null), autopay: !!fd.get('autopay'), autoFull: !!fd.get('autoFull'), payInFull: !!fd.get('payInFull'), planCount: fd.get('plan') && n(fd.get('planCount')) >= 1 ? Math.min(120, Math.round(n(fd.get('planCount')))) : null, note: fd.get('note').trim()});
   if (n(fd.get('color')) >= 1) d.color = Math.min(DEBT_SLOTS, Math.round(n(fd.get('color'))));
   if (d.payDay && !d.lastAuto && d.payDay <= new Date().getDate()) d.lastAuto = isoDay(today());
   return d;
@@ -2572,19 +2688,42 @@ function billForm(b){
   <label for="b-src">Paid from</label><select id="b-src" name="source"><option value="chequing" ${b.source !== 'card' ? 'selected' : ''}>Chequing</option><option value="card" ${b.source === 'card' ? 'selected' : ''}>Credit card (paid in full)</option></select>
   <label class="check"><input type="checkbox" name="daily" ${b.fixed || b.fromEmail || b.payDay ? '' : 'checked'}> Everyday spending: count it in what I can spend each day</label>
   <p class="hint">For card budgets like groceries or fun. Leave it off for bills on a card, like your phone or subscriptions.</p>
+  <label class="check"><input type="checkbox" name="rollover" ${b.rollover ? 'checked' : ''}> Roll over: add what’s left this month to next month (or take off what I went over)</label>
+  <p class="hint">Good for groceries or fun money. Only last month carries, never more than the budget itself.</p>
   <label for="b-pd">Automatic payment day of the month</label><input id="b-pd" name="payDay" type="number" inputmode="numeric" min="1" max="31" value="${b.payDay ?? ''}">
   <p class="hint">For pre-authorized payments. On that day the tracker ticks it off and takes it out of chequing. Leave blank if you pay it yourself.</p>`;
 }
+/* Turning roll-over on starts from the budget month you're in, so earlier months aren't counted. */
+const rollOf = (fd, b) => fd.get('rollover') ? {rollover: true, rollFrom: b.rollover ? b.rollFrom : periodKey(isoDay(today()))} : {rollover: false, rollFrom: null};
 const billPayDay = fd => n(fd.get('payDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('payDay')))) : null;
 const billFixed = fd => fd.get('source') === 'card' && !fd.get('daily');
-function addBill(){ openDialog('Add a bill', billForm(), 'Add bill', fd => state.bills.push({id:id(), name:fd.get('name').trim(), amount:n(fd.get('amount')), source:fd.get('source'), payDay:billPayDay(fd), fixed:billFixed(fd), lastAuto: billPayDay(fd) && billPayDay(fd) <= new Date().getDate() ? isoDay(today()) : null})); }
+function addBill(){ openDialog('Add a bill', billForm(), 'Add bill', fd => state.bills.push({id:id(), name:fd.get('name').trim(), amount:n(fd.get('amount')), source:fd.get('source'), payDay:billPayDay(fd), fixed:billFixed(fd), ...rollOf(fd, {}), lastAuto: billPayDay(fd) && billPayDay(fd) <= new Date().getDate() ? isoDay(today()) : null})); }
 function editBill(bid){
   const b = state.bills.find(x => x.id === bid); if (!b) return;
   onDelete = () => { state.bills = state.bills.filter(x => x.id !== bid); };
-  openDialog('Edit bill', billForm(b), 'Save changes', fd => { const pd = billPayDay(fd); if (pd && pd !== b.payDay && !b.lastAuto && pd <= new Date().getDate()) b.lastAuto = isoDay(today()); Object.assign(b, {name:fd.get('name').trim(), amount:n(fd.get('amount')), source:fd.get('source'), payDay:pd, fixed:billFixed(fd)}); }, '<button class="btn danger" value="delete" formnovalidate style="margin-right:auto">Delete</button>');
+  openDialog('Edit bill', billForm(b), 'Save changes', fd => { const pd = billPayDay(fd); if (pd && pd !== b.payDay && !b.lastAuto && pd <= new Date().getDate()) b.lastAuto = isoDay(today()); Object.assign(b, {name:fd.get('name').trim(), amount:n(fd.get('amount')), source:fd.get('source'), payDay:pd, fixed:billFixed(fd)}, rollOf(fd, b)); }, '<button class="btn danger" value="delete" formnovalidate style="margin-right:auto">Delete</button>');
 }
 
 /* ---------- spending ---------- */
+/* Budget month: by default the calendar month. With a start day (Settings, 2 to 28, e.g. the day you're paid) the Spending
+   screen's month runs from that day to the day before it next month. A period is named by the month it starts in. */
+const mStart = () => { const v = Math.round(n(cfg().monthStart)); return v >= 2 && v <= 28 ? v : 1; };
+function periodKey(iso){ const S = mStart(); return S === 1 || Number(iso.slice(8, 10)) >= S ? iso.slice(0, 7) : ym(addMonths(ymToDate(iso.slice(0, 7)), -1)); }
+function periodRange(key){ const S = mStart(), a = ymToDate(key); return {from: isoDay(new Date(a.getFullYear(), a.getMonth(), S)), to: isoDay(new Date(a.getFullYear(), a.getMonth() + 1, S - 1))}; }
+function periodLabel(key){
+  if (mStart() === 1) return ymToDate(key).toLocaleDateString('en-CA', {month:'long', year:'numeric'});
+  const r = periodRange(key); return `${dayLabel(r.from)} – ${dayLabel(r.to)}, ${r.to.slice(0, 4)}`;
+}
+const prevPeriod = key => ym(addMonths(ymToDate(key), -1));
+/* Carry-over: a budget with "roll over" gets last budget month's leftover added (or its overspending taken off).
+   Only one month carries, and never more than the budget itself either way, so one bad month can't snowball. */
+function carryFor(b, key){
+  if (!b.rollover || !n(b.amount)) return 0;
+  const pk = prevPeriod(key); if (b.rollFrom && pk < b.rollFrom) return 0;
+  const spent = sum(state.tx.filter(t => t.cat === b.id && periodKey(t.date) === pk), t => n(t.amount));
+  const left = Math.round((n(b.amount) - spent) * 100) / 100;
+  return Math.max(-n(b.amount), Math.min(n(b.amount), left));
+}
 let lastMethod = 'debit', spendMonth = null, spendQuery = '', impRows = [];
 function methods(){ return [{v:'cash',l:'Cash'},{v:'debit',l:debitLabel()}, ...state.debts.filter(d => !d.inBudget).map(d => ({v:'debt:'+d.id, l:d.name}))]; }
 function methodLabel(v){ const m = methods().find(x => x.v === v); return m ? m.l : 'Removed card'; }
@@ -2698,13 +2837,15 @@ function spotChecks(){
     if (last - prev >= Math.max(1, prev * 0.05) && last <= prev * 1.6 && lastM >= since(60).slice(0,7)){ const key = 'up:' + k + ':' + lastM; if (!ok.has(key)) ups.push({k:key, name, from:prev, to:last}); return; }
     if (ms.length >= 3 && !known.has(k) && !items.some(t => t.src === 'bill') && Math.abs(last - mid) <= Math.max(1, mid * 0.15)){ const key = 'sub:' + k; if (!ok.has(key)) subs.push({k:key, name, amt:last, months:ms.length}); }
   });
-  return {dups, subs, ups, count: dups.length + subs.length + ups.length};
+  const bills = state.bills.filter(b => b.alert && n(b.alert.amount) > 0);
+  return {dups, subs, ups, bills, count: dups.length + subs.length + ups.length + bills.length};
 }
 const dupLine = d => `${esc(d.a.desc)} charged ${fmt.format(n(d.a.amount))} ${d.times === 2 ? 'twice' : d.times + ' times'}, ${d.a.date === d.b.date ? 'on ' + dayLabel(d.a.date) : dayLabel(d.a.date) + ' and ' + dayLabel(d.b.date)}`;
 function spotRows(sc){
   const btn = (k, label) => `<button class="btn small" style="white-space:nowrap" data-act="spot-ok" data-k="${esc(k)}">${label}</button>`;
   return `<ul class="rows">
     ${sc.dups.map(d => `<li><span>${dupLine(d)}<br><span class="small muted">Same place, same amount. Check your statement.</span></span><span class="btns" style="margin:0;flex-wrap:nowrap"><button class="btn small" style="white-space:nowrap" data-tx="${esc(d.b.id)}">Open</button>${btn(d.k, 'It’s fine')}</span></li>`).join('')}
+    ${(sc.bills || []).map(b => `<li><span>${esc(b.name)} bill is higher than usual<br><span class="small muted">${fmt.format(n(b.alert.amount))}, usually about ${fmt.format(n(b.alert.usual))} (+${fmt.format(n(b.alert.amount) - n(b.alert.usual))}). Worth checking the bill.</span></span><button class="btn small" style="white-space:nowrap" data-act="bill-ok" data-bid="${esc(b.id)}">Got it</button></li>`).join('')}
     ${sc.ups.map(u => `<li><span>${esc(u.name)} went up<br><span class="small muted">${fmt.format(u.from)} → ${fmt.format(u.to)} (+${fmt.format(u.to - u.from)})</span></span>${btn(u.k, 'Got it')}</li>`).join('')}
     ${sc.subs.map(s => `<li><span>${esc(s.name)}, every month<br><span class="small muted">${s.months} months in a row, about ${fmt.format(s.amt)}. A subscription you still use?</span></span>${btn(s.k, 'Keep it')}</li>`).join('')}
   </ul>`;
@@ -2713,16 +2854,17 @@ function spotDismiss(k){ state.dismissed = [...new Set([...(state.dismissed || [
 
 function renderSpend(){
   const el = $('#tab-spend');
-  const months = [...new Set([ym(new Date()), ...state.tx.map(t => t.date.slice(0,7))])].sort().reverse();
+  const nowKey = periodKey(isoDay(today()));
+  const months = [...new Set([nowKey, ...state.tx.map(t => periodKey(t.date))])].sort().reverse();
   if (!spendMonth || !months.includes(spendMonth)) spendMonth = months[0];
-  const list = state.tx.filter(t => t.date.slice(0,7) === spendMonth).sort((a,b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
+  const list = state.tx.filter(t => periodKey(t.date) === spendMonth).sort((a,b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
   const total = list.filter(t => t.amount > 0).reduce((s,t) => s + t.amount, 0);
   const byCat = {}; list.forEach(t => byCat[t.cat] = (byCat[t.cat] || 0) + t.amount);
   const shown = categories().filter(c => byCat[c.v] || state.bills.some(b => b.id === c.v && b.source === 'card'));
   const debtSpend = list.filter(t => { const d = debtOf(t); return d && !d.payInFull && !d.inBudget; });
-  const isNow = spendMonth === ym(new Date());
+  const isNow = spendMonth === nowKey;
   const mi = months.indexOf(spendMonth);
-  const monthName = ymToDate(spendMonth).toLocaleDateString('en-CA', {month:'long', year:'numeric'});
+  const monthName = periodLabel(spendMonth);
 
   // month switcher
   let h = `<div class="mswitch"><button class="icon" data-spm="${months[mi + 1] || ''}" ${months[mi + 1] ? '' : 'disabled'} aria-label="Previous month">‹</button><span>${monthName}</span><button class="icon" data-spm="${months[mi - 1] || ''}" ${mi > 0 ? '' : 'disabled'} aria-label="Next month">›</button></div>`;
@@ -2740,7 +2882,7 @@ function renderSpend(){
     ${isNow && (st.plan || tripOf()) ? `<div class="leftline">${(() => { const a = allowance(), tp = tripAllowance(), trip = tp && tp.phase === 'during';
       const tl = trip ? tp.todayLeft : a.todayLeft, tf = v => trip ? (v < 0 ? '−' : '') + tp.f.format(Math.abs(v)) : fmtSigned(v);
       return `<div class="row"><span><strong class="num ${tl < 0 ? 'bad' : ''}">${tf(tl)}</strong> <span class="muted small">left today${trip ? ' in ' + esc(tp.tr.name || 'your trip') : ''}</span></span><span class="small muted">${trip ? `${tf(tp.left)} left of the trip` : `${fmtSigned(a.weekLeft)} left this week`}</span></div>`; })()}
-      ${st.plan ? `<div class="meter ${st.pct >= 100 ? 'over' : st.pct >= 80 ? 'warn' : ''}"><i style="width:${Math.min(100, st.pct)}%"></i><b class="today" style="left:${st.dayPct}%" title="Today"></b></div>
+      ${st.plan && mStart() === 1 ? `<div class="meter ${st.pct >= 100 ? 'over' : st.pct >= 80 ? 'warn' : ''}"><i style="width:${Math.min(100, st.pct)}%"></i><b class="today" style="left:${st.dayPct}%" title="Today"></b></div>
       <p class="small muted">${fmt.format(st.spent)} of ${fmt.format(st.plan)} this month · ${fmtSigned(st.plan - st.spent)} left · <span class="todaykey"></span> today</p>` : ''}</div>` : ''}
     <div class="btns three"><button class="btn primary" data-act="add-tx">+ Log</button><button class="btn" data-act="sync">Sync phone</button><button class="btn" data-act="import">Import</button></div>
     ${syncNote ? `<p class="hint">${esc(syncNote)}</p>` : ''}</div>`;
@@ -2756,10 +2898,16 @@ function renderSpend(){
   if (sc.count) h += `<h2>Worth a look</h2><div class="panel">${spotRows(sc)}<p class="small muted" style="margin-top:8px">Spotted from your own purchases. Tap “It’s fine” and it won’t show again.</p></div>`;
 
   // budgets
-  const row = c => { const b = state.bills.find(x => x.id === c.v); return catRow(c.l, byCat[c.v] || 0, b ? n(b.amount) : 0); };
+  const row = c => {
+    const b = state.bills.find(x => x.id === c.v); if (!b) return catRow(c.l, byCat[c.v] || 0, 0);
+    const cy = carryFor(b, spendMonth), pl = periodLabel(prevPeriod(spendMonth)).replace(/ \d{4}$/, '');
+    return catRow(c.l, byCat[c.v] || 0, Math.max(0, n(b.amount) + cy)) + (Math.abs(cy) > 0.005 ? `<p class="small muted" style="margin:-6px 0 10px">${cy > 0 ? `Includes ${fmt.format(cy)} left over from ${esc(pl)}` : `${fmt.format(-cy)} over in ${esc(pl)}, taken off this month`} (budget ${fmt0.format(n(b.amount))}).</p>` : '');
+  };
   const used = shown.filter(c => Math.abs(byCat[c.v] || 0) > 0.005).sort((a,b) => (byCat[b.v] || 0) - (byCat[a.v] || 0)), idle = shown.filter(c => !used.includes(c));
   h += `<h2>Budgets</h2><div class="panel">${used.length ? used.map(row).join('') : '<p class="muted">Nothing logged yet.</p>'}
     ${idle.length ? fold('spend-idle', 'No spending yet', `${idle.length} budget${idle.length === 1 ? '' : 's'}`, idle.map(row).join(''), 'inline') : ''}</div>`;
+  // calendar: each day of the month with what you spent, darker = more. Tap a day to see its purchases.
+  if (list.length) h += `<div class="panel">${spendCalendar(spendMonth, list, colorOf)}</div>`;
   // transactions, Mint style: tap a row to edit or delete. The search box looks across every month you have.
   h += `<h2>Transactions</h2><div class="panel">${state.tx.length ? `<div class="qbox"><input type="search" id="tx-q" placeholder="Search purchases, budgets or cards" aria-label="Search purchases" value="${esc(spendQuery)}" autocomplete="off" enterkeyhint="search"></div>` : ''}<div id="tx-res">${txResults(list, colorOf)}</div></div>`;
 
@@ -2768,6 +2916,39 @@ function renderSpend(){
   const q = $('#tx-q');
   if (q) q.addEventListener('input', () => { spendQuery = q.value; const r = $('#tx-res'); r.innerHTML = txResults(list, colorOf); countUp(r); });
 }
+/* Spending calendar for one month. Only purchases count toward a day (refunds are shown in the day's list). */
+let spCalDay = null, spCalList = [], spCalColor = null;
+function spendCalendar(month, list, colorOf){
+  const pr = periodRange(month), first = dateOf(pr.from), dim = daysBetween(pr.from, pr.to) + 1, tIso = isoDay(today());
+  const byDay = {}; list.forEach(t => { if (n(t.amount) > 0) byDay[t.date] = (byDay[t.date] || 0) + n(t.amount); });
+  const max = Math.max(0, ...Object.values(byDay)), days = Object.keys(byDay).length;
+  spCalList = list; spCalColor = colorOf;
+  if (!spCalDay || periodKey(spCalDay) !== month) spCalDay = (periodKey(tIso) === month ? tIso : null) || Object.keys(byDay).sort().pop() || pr.from;
+  let g = ['S','M','T','W','T','F','S'].map(d => `<span class="dow" aria-hidden="true">${d}</span>`).join('') + '<span class="pad"></span>'.repeat(first.getDay());
+  for (let k = 0; k < dim; k++){
+    const day = new Date(first.getFullYear(), first.getMonth(), first.getDate() + k), d = day.getDate(), iso = isoDay(day), v = byDay[iso] || 0, heat = max ? v / max : 0, fut = iso > tIso;
+    g += `<button type="button" data-spday="${iso}" class="${iso === tIso ? 'today' : ''}${heat > 0.55 ? ' hot' : ''}${iso === spCalDay ? ' sel' : ''}${fut ? ' future' : ''}" style="--h:${heat.toFixed(2)}" ${fut ? 'disabled' : ''} aria-label="${weekdayLabel(iso)}: ${v ? fmt.format(v) + ' spent' : 'nothing spent'}"><span class="dn">${k === 0 || d === 1 ? day.toLocaleDateString('en-CA', {month:'short'}) + ' ' : ''}${d}</span><span class="da">${v ? (v >= 1000 ? '$' + (v / 1000).toFixed(1) + 'k' : '$' + Math.round(v)) : ''}</span></button>`;
+  }
+  const top = Object.entries(byDay).sort((a,b) => b[1] - a[1])[0];
+  const wk = [0,0,0,0,0,0,0]; Object.entries(byDay).forEach(([iso, v]) => wk[new Date(iso + 'T12:00:00').getDay()] += v);
+  const wkTop = wk.indexOf(Math.max(...wk)), wkName = ['Sundays','Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays'][wkTop];
+  const sumLine = top ? `Most on ${dayLabel(top[0])} · ${fmt0.format(top[1])}` : 'No purchases yet';
+  const body = `<div class="spcal">${g}</div>
+    <div class="heatkey"><span>Less</span><i aria-hidden="true"></i><span>More spent that day</span></div>
+    ${days > 2 ? `<p class="small muted" style="margin:4px 0 0">You spent on ${days} of ${periodKey(tIso) === month ? daysBetween(pr.from, tIso) + 1 : dim} days. ${wkName} cost the most this month (${fmt0.format(wk[wkTop])}).</p>` : ''}
+    <div id="spcaldetail" style="margin-top:8px">${spDayDetail(spCalDay)}</div>`;
+  return fold('spend-cal', 'Calendar', sumLine, body, 'inline');
+}
+function spDayDetail(iso){
+  const items = spCalList.filter(t => t.date === iso), tot = sum(items, t => n(t.amount));
+  return `<p class="small" style="margin:6px 0 2px"><b>${weekdayLabel(iso)}</b>${items.length ? ` · ${fmt.format(tot)}` : ''}</p>` + (items.length ? txRowsHtml(items, spCalColor || catColor).replace(/<div class="dayhead">[^<]*<\/div>/, '') : '<p class="small muted" style="margin:0">Nothing logged that day.</p>');
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-spday]'); if (!b || b.disabled) return;
+  spCalDay = b.dataset.spday;
+  document.querySelectorAll('[data-spday]').forEach(x => x.classList.toggle('sel', x === b));
+  const d = $('#spcaldetail'); if (d){ d.innerHTML = spDayDetail(spCalDay); d.style.animation = 'none'; void d.offsetWidth; d.style.animation = 'fadein .25s'; }
+});
 /* One list of transaction rows, grouped by day. */
 function txRowsHtml(list, colorOf){
   return `<div class="txlist">${list.map((t, i) => (i === 0 || list[i-1].date !== t.date ? `<div class="dayhead">${new Date(t.date + 'T12:00:00').toLocaleDateString('en-CA',{weekday:'long', month:'short', day:'numeric', year: t.date.slice(0,4) === String(new Date().getFullYear()) ? undefined : 'numeric'})}</div>` : '') +
@@ -2782,9 +2963,9 @@ function txSearch(q){
   const hay = t => [t.desc, catLabel(t.cat), methodLabel(t.method), n(t.amount).toFixed(2), '$' + n(t.amount).toFixed(2)].join(' ').toLowerCase();
   const hits = state.tx.filter(t => { const h = hay(t); return words.every(w => h.includes(w.replace(/^\$/, ''))); })
     .sort((a,b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
-  const m = ym(new Date()), y = m.slice(0,4), tot = f => Math.round(sum(hits.filter(f), t => n(t.amount)) * 100) / 100;
+  const m = periodKey(isoDay(today())), y = String(today().getFullYear()), tot = f => Math.round(sum(hits.filter(f), t => n(t.amount)) * 100) / 100;
   const from = isoDay(new Date(today().getFullYear() - 1, today().getMonth(), today().getDate() + 1));
-  return {hits, month: tot(t => t.date.slice(0,7) === m), year: tot(t => t.date.slice(0,4) === y), all: tot(t => t.date >= from)};
+  return {hits, month: tot(t => periodKey(t.date) === m), year: tot(t => t.date.slice(0,4) === y), all: tot(t => t.date >= from)};
 }
 function txResults(list, colorOf){
   const r = txSearch(spendQuery);
@@ -3151,6 +3332,7 @@ async function syncBills(fromClick){
       if (GUEST || state !== st0) return;
       fresh.forEach(m => state.billSeen.push(m.id));
       if (r.amount != null && r.amount > 0){
+        billAmountCheck(bill, r.amount);
         bill.amount = r.amount;
         if (r.due && (!bill.lastAuto || r.due > bill.lastAuto)) bill.dueDate = r.due;
         bill.fromEmail = true;
@@ -3164,6 +3346,16 @@ async function syncBills(fromClick){
     if (fromClick) billNote = gmailError(e && e.code) || ((e && e.code === 'server_not_connected') ? 'Add Gmail in claude.ai Settings → Connectors, then try again.' : 'Couldn’t check bill emails this time. Try again in a minute.');
   }
   render();
+}
+
+/* Bill amount alerts: keep the last 6 amounts from bill emails, and flag a bill that comes in 15% (and $3) above its usual. */
+function billAmountCheck(bill, amt){
+  const hist = Array.isArray(bill.history) ? bill.history : (n(bill.amount) > 0 ? [n(bill.amount)] : []);
+  if (hist.length >= 2){
+    const sorted = [...hist].sort((a,b) => a - b), usual = sorted[sorted.length >> 1];
+    if (amt > usual * 1.15 && amt - usual >= 3) bill.alert = {amount: amt, usual, date: isoDay(today())}; else delete bill.alert;
+  }
+  bill.history = [...hist, amt].slice(-6);
 }
 
 /* CSV import */
@@ -3314,6 +3506,10 @@ document.addEventListener('click', e => {
   if (a === 'pay-pick') payDebt(null);
   if (a === 'spot-ok') spotDismiss(t.dataset.k);
   if (a === 'bm-del') removeBookmark(t.dataset.bid);
+  if (a === 'backup-later'){ LSX.set('omb-backup-later', isoDay(addDays(today(), 7))); render(); toast('I’ll remind you next week'); }
+  if (a === 'rule-del'){ delete state.rules[t.dataset.rk]; save(); render(); toast('Rule removed'); }
+  if (a === 'rule-add') addRule();
+  if (a === 'bill-ok'){ const b = state.bills.find(x => x.id === t.dataset.bid); if (b){ delete b.alert; save(); render(); toast('Got it'); } }
   if (a === 'ics-bills') icsBills();
   if (a === 'ics-move') icsMove();
   if (a === 'checkin-open') openCheckin(t.dataset.kind);
