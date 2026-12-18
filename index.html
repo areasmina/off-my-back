@@ -195,6 +195,20 @@ nav.tabs button[aria-current="page"]{color:var(--pine);border-top-color:var(--pi
 .qstats span{display:block;font-size:.78rem;color:var(--muted)}
 .qstats strong{display:block;font-variant-numeric:tabular-nums;font-size:1.02rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cycle{background:var(--bg);border-radius:12px;padding:12px;margin:10px 0 4px}
+.spcal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-top:6px}
+.spcal .dow{text-align:center;font-size:.72rem;color:var(--muted);padding-bottom:2px}
+.spcal button{all:unset;box-sizing:border-box;cursor:pointer;border-radius:10px;min-height:48px;padding:5px 2px 4px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:space-between;background:color-mix(in srgb,var(--pine) calc(var(--h,0) * 70%),var(--bg));transition:transform .15s ease,box-shadow .15s}
+.spcal button:focus-visible{outline:3px solid var(--pine);outline-offset:1px}
+.spcal button .dn{font-size:.78rem;color:var(--muted)}
+.spcal button .da{font-size:.74rem;font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
+.spcal button.hot .dn,.spcal button.hot .da{color:var(--on-pine)}
+.spcal button.sel{box-shadow:0 0 0 2px var(--ink) inset}
+.spcal button.today .dn{font-weight:800}
+.spcal button.future{opacity:.35;cursor:default}
+.spcal .pad{min-height:48px}
+.heatkey{display:flex;align-items:center;gap:6px;font-size:.78rem;color:var(--muted);margin:8px 0 2px}
+.heatkey i{display:inline-block;width:46px;height:8px;border-radius:99px;background:linear-gradient(90deg,var(--bg),var(--pine));border:1px solid var(--line)}
+.plan{background:var(--bg);border-radius:12px;padding:12px;margin:10px 0 4px}
 .cycle h4{margin:0 0 2px;font-size:.92rem}
 .cycle .meter{height:8px;position:relative;overflow:visible}
 .cycle .meter i{transition:width .8s cubic-bezier(.2,.7,.2,1)}
@@ -1657,6 +1671,26 @@ function cardCycle(ms, t0){
   const len = Math.max(1, daysBetween(Li, isoDay(N))), gone = daysBetween(Li, ti);
   return {L:Li, N:isoDay(N), due: due && isoDay(due), nextDue: nextDue && isoDay(nextDue), past: !!due && t > due, cycle, count: charges.length, paid, stmt, left, full, minDue, minLeft, pct: Math.min(100, gone / len * 100), daysLeft: len - gone, auto: !!(pd && pd.autopay !== false), prevDue: prevDue && isoDay(prevDue), prevMissed};
 }
+/* Payment plan (instalments): N equal payments. Payments left come from the balance, so logging or autopaying one moves it on. */
+function planInfo(d, t0){
+  const count = n(d.planCount), per = n(d.minPay), bal = n(d.balance);
+  if (!count || per <= 0) return null;
+  const left = bal <= 0.005 ? 0 : Math.min(count, Math.ceil(bal / per - 0.005)), made = count - left, t = t0 || today();
+  let next = null, last = null;
+  if (left && d.payDay){
+    next = dayOfMonth(t.getFullYear(), t.getMonth(), d.payDay);
+    if (next < t || (d.lastAuto && d.lastAuto >= isoDay(next))) next = dayOfMonth(t.getFullYear(), t.getMonth() + 1, d.payDay);
+    last = dayOfMonth(next.getFullYear(), next.getMonth() + left - 1, d.payDay);
+  }
+  return {count, per, left, made, bal, next: next && isoDay(next), last: last && isoDay(last)};
+}
+function planHtml(d){
+  const p = planInfo(d); if (!p) return '';
+  const yr = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-CA', {month:'short', day:'numeric', year:'numeric'});
+  return `<div class="plan"><div class="row"><h4 style="margin:0">Payment plan</h4><span class="small"><b>${p.made} of ${p.count}</b> paid</span></div>
+    <div class="meter thin" role="progressbar" aria-label="Payments made in the plan" aria-valuenow="${p.made}" aria-valuemin="0" aria-valuemax="${p.count}"><i style="width:${(p.made / p.count * 100).toFixed(1)}%;background:${debtColor(d)}"></i></div>
+    <p class="small" style="margin:6px 0 0">${p.left ? `${p.left} payment${p.left === 1 ? '' : 's'} of ${fmt.format(p.per)} left, ${fmt.format(p.bal)} in all.` : 'All paid. You can delete this plan.'}${p.next ? ` Next ${dayLabel(p.next)}${p.left > 1 ? `, last one ${yr(p.last)}` : ''}.` : p.left ? ' Add the due day to see when it ends.' : ''}</p></div>`;
+}
 function cycleHtml(ms){
   const c = cardCycle(ms);
   if (!c){
@@ -1716,7 +1750,7 @@ function renderDebts(){
   if (hd) h = debtPill(hd.shown, hd.total + hd.everyday) + h;
   h += `<div class="btns">${due ? '' : '<button class="btn primary" data-act="balance-check">Update all balances</button>'}<button class="btn" data-act="add-debt">Add a debt</button></div>
   ${state.lastCheck ? `<p class="hint">Last balance check: ${ymToDate(state.lastCheck).toLocaleDateString('en-CA',{month:'long',year:'numeric'})}</p>` : ''}<div class="folds" style="margin-top:14px">`;
-  const subOf = d => d.payInFull ? 'Paid in full monthly' : d.inBudget ? `${n(d.apr)}% loan, in your bills` : d.promoEnd && promoActive(d,new Date()) ? `0% until ${mLabel(ymToDate(d.promoEnd))}` : `${rateAt(d,new Date())}% interest`;
+  const subOf = d => planInfo(d) ? (planInfo(d).left ? `Plan: ${planInfo(d).made} of ${planInfo(d).count} paid` : 'Plan paid off') : d.payInFull ? 'Paid in full monthly' : d.inBudget ? `${n(d.apr)}% loan, in your bills` : d.promoEnd && promoActive(d,new Date()) ? `0% until ${mLabel(ymToDate(d.promoEnd))}` : `${rateAt(d,new Date())}% interest`;
   h += debts.map(d => {
     if (d.members) return groupFold(d, maxBal, subOf);
     const unset = d.promoEnd && (d.postApr === '' || d.postApr == null);
@@ -1730,7 +1764,7 @@ function renderDebts(){
       </div>
       ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}
       ${unset ? `<p class="note">Add the rate after 0% ends. Until then the plan assumes ${state.assumedPostApr}%.</p>` : ''}
-      ${cycleHtml([d])}
+      ${planHtml(d)}${d.planCount ? '' : cycleHtml([d])}
       <div class="btns"><button class="btn small primary" data-pay="${d.id}">Log payment</button>
       ${!d.payInFull && n(d.balance) > 0 ? `<button class="btn small" data-transfer="${d.id}">Move to 0% offer</button>` : ''}
       <button class="btn small" data-edit-debt="${d.id}">Edit</button></div>`;
@@ -2502,6 +2536,9 @@ function debtForm(d){
   <label class="check"><input type="checkbox" name="autoFull" ${d.autoFull ? 'checked' : ''}> Autopay pays the full balance, not just the minimum</label>
   <p class="hint">With autopay on, the tracker lowers this balance and your chequing on that day. With it off, the payment shows in your upcoming list as a reminder.</p>
   <label class="check"><input type="checkbox" name="payInFull" ${d.payInFull ? 'checked' : ''}> I pay this card in full every month</label>
+  <label class="check"><input type="checkbox" name="plan" ${d.planCount ? 'checked' : ''}> It’s a payment plan: the same payment each month until it’s done (like Shop Pay or Affirm)</label>
+  <label for="f-pc">Number of payments in the plan</label><input id="f-pc" name="planCount" type="number" inputmode="numeric" min="1" max="120" value="${d.planCount ?? ''}">
+  <p class="hint">The monthly minimum above is the payment. The card then shows “3 of 6 paid” and when the last one is due.</p>
   <label for="f-note">Note</label><input id="f-note" name="note" value="${esc(d.note)}">
   <label>Colour</label><div class="cpick" role="radiogroup" aria-label="Colour">${Array.from({length:DEBT_SLOTS}, (_, i) => i + 1).map(c => `<label title="Colour ${c}"><input type="radio" name="color" value="${c}" ${(d.color || 0) === c ? 'checked' : ''}><span style="--dc:var(--c${c})"></span></label>`).join('')}</div>
   <p class="hint">Used for this debt everywhere: the bar, its card and the tag on its charges.</p>`;
@@ -2509,7 +2546,7 @@ function debtForm(d){
 function readDebt(fd, d){
   Object.assign(d, {name: fd.get('name').trim() || 'Debt', balance: n(fd.get('balance')), minPay: n(fd.get('minPay')), apr: n(fd.get('apr')),
     promoEnd: fd.get('promoEnd') || '', postApr: fd.get('postApr') === '' ? null : n(fd.get('postApr')),
-    inBudget: !!fd.get('inBudget'), payDay: (n(fd.get('payDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('payDay')))) : null), stmtDay: (n(fd.get('stmtDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('stmtDay')))) : null), autopay: !!fd.get('autopay'), autoFull: !!fd.get('autoFull'), payInFull: !!fd.get('payInFull'), note: fd.get('note').trim()});
+    inBudget: !!fd.get('inBudget'), payDay: (n(fd.get('payDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('payDay')))) : null), stmtDay: (n(fd.get('stmtDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('stmtDay')))) : null), autopay: !!fd.get('autopay'), autoFull: !!fd.get('autoFull'), payInFull: !!fd.get('payInFull'), planCount: fd.get('plan') && n(fd.get('planCount')) >= 1 ? Math.min(120, Math.round(n(fd.get('planCount')))) : null, note: fd.get('note').trim()});
   if (n(fd.get('color')) >= 1) d.color = Math.min(DEBT_SLOTS, Math.round(n(fd.get('color'))));
   if (d.payDay && !d.lastAuto && d.payDay <= new Date().getDate()) d.lastAuto = isoDay(today());
   return d;
@@ -2766,6 +2803,8 @@ function renderSpend(){
   const used = shown.filter(c => Math.abs(byCat[c.v] || 0) > 0.005).sort((a,b) => (byCat[b.v] || 0) - (byCat[a.v] || 0)), idle = shown.filter(c => !used.includes(c));
   h += `<h2>Budgets</h2><div class="panel">${used.length ? used.map(row).join('') : '<p class="muted">Nothing logged yet.</p>'}
     ${idle.length ? fold('spend-idle', 'No spending yet', `${idle.length} budget${idle.length === 1 ? '' : 's'}`, idle.map(row).join(''), 'inline') : ''}</div>`;
+  // calendar: each day of the month with what you spent, darker = more. Tap a day to see its purchases.
+  if (list.length) h += `<div class="panel">${spendCalendar(spendMonth, list, colorOf)}</div>`;
   // transactions, Mint style: tap a row to edit or delete. The search box looks across every month you have.
   h += `<h2>Transactions</h2><div class="panel">${state.tx.length ? `<div class="qbox"><input type="search" id="tx-q" placeholder="Search purchases, budgets or cards" aria-label="Search purchases" value="${esc(spendQuery)}" autocomplete="off" enterkeyhint="search"></div>` : ''}<div id="tx-res">${txResults(list, colorOf)}</div></div>`;
 
@@ -2774,6 +2813,39 @@ function renderSpend(){
   const q = $('#tx-q');
   if (q) q.addEventListener('input', () => { spendQuery = q.value; const r = $('#tx-res'); r.innerHTML = txResults(list, colorOf); countUp(r); });
 }
+/* Spending calendar for one month. Only purchases count toward a day (refunds are shown in the day's list). */
+let spCalDay = null, spCalList = [], spCalColor = null;
+function spendCalendar(month, list, colorOf){
+  const first = ymToDate(month), dim = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate(), tIso = isoDay(today());
+  const byDay = {}; list.forEach(t => { if (n(t.amount) > 0) byDay[t.date] = (byDay[t.date] || 0) + n(t.amount); });
+  const max = Math.max(0, ...Object.values(byDay)), days = Object.keys(byDay).length;
+  spCalList = list; spCalColor = colorOf;
+  if (!spCalDay || spCalDay.slice(0,7) !== month) spCalDay = (tIso.slice(0,7) === month ? tIso : null) || Object.keys(byDay).sort().pop() || month + '-01';
+  let g = ['S','M','T','W','T','F','S'].map(d => `<span class="dow" aria-hidden="true">${d}</span>`).join('') + '<span class="pad"></span>'.repeat(first.getDay());
+  for (let d = 1; d <= dim; d++){
+    const iso = month + '-' + String(d).padStart(2,'0'), v = byDay[iso] || 0, heat = max ? v / max : 0, fut = iso > tIso;
+    g += `<button type="button" data-spday="${iso}" class="${iso === tIso ? 'today' : ''}${heat > 0.55 ? ' hot' : ''}${iso === spCalDay ? ' sel' : ''}${fut ? ' future' : ''}" style="--h:${heat.toFixed(2)}" ${fut ? 'disabled' : ''} aria-label="${weekdayLabel(iso)}: ${v ? fmt.format(v) + ' spent' : 'nothing spent'}"><span class="dn">${d}</span><span class="da">${v ? (v >= 1000 ? '$' + (v / 1000).toFixed(1) + 'k' : '$' + Math.round(v)) : ''}</span></button>`;
+  }
+  const top = Object.entries(byDay).sort((a,b) => b[1] - a[1])[0];
+  const wk = [0,0,0,0,0,0,0]; Object.entries(byDay).forEach(([iso, v]) => wk[new Date(iso + 'T12:00:00').getDay()] += v);
+  const wkTop = wk.indexOf(Math.max(...wk)), wkName = ['Sundays','Mondays','Tuesdays','Wednesdays','Thursdays','Fridays','Saturdays'][wkTop];
+  const sumLine = top ? `Most on ${dayLabel(top[0])} · ${fmt0.format(top[1])}` : 'No purchases yet';
+  const body = `<div class="spcal">${g}</div>
+    <div class="heatkey"><span>Less</span><i aria-hidden="true"></i><span>More spent that day</span></div>
+    ${days > 2 ? `<p class="small muted" style="margin:4px 0 0">You spent on ${days} of ${Math.min(dim, tIso.slice(0,7) === month ? Number(tIso.slice(8)) : dim)} days. ${wkName} cost the most this month (${fmt0.format(wk[wkTop])}).</p>` : ''}
+    <div id="spcaldetail" style="margin-top:8px">${spDayDetail(spCalDay)}</div>`;
+  return fold('spend-cal', 'Calendar', sumLine, body, 'inline');
+}
+function spDayDetail(iso){
+  const items = spCalList.filter(t => t.date === iso), tot = sum(items, t => n(t.amount));
+  return `<p class="small" style="margin:6px 0 2px"><b>${weekdayLabel(iso)}</b>${items.length ? ` · ${fmt.format(tot)}` : ''}</p>` + (items.length ? txRowsHtml(items, spCalColor || catColor).replace(/<div class="dayhead">[^<]*<\/div>/, '') : '<p class="small muted" style="margin:0">Nothing logged that day.</p>');
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-spday]'); if (!b || b.disabled) return;
+  spCalDay = b.dataset.spday;
+  document.querySelectorAll('[data-spday]').forEach(x => x.classList.toggle('sel', x === b));
+  const d = $('#spcaldetail'); if (d){ d.innerHTML = spDayDetail(spCalDay); d.style.animation = 'none'; void d.offsetWidth; d.style.animation = 'fadein .25s'; }
+});
 /* One list of transaction rows, grouped by day. */
 function txRowsHtml(list, colorOf){
   return `<div class="txlist">${list.map((t, i) => (i === 0 || list[i-1].date !== t.date ? `<div class="dayhead">${new Date(t.date + 'T12:00:00').toLocaleDateString('en-CA',{weekday:'long', month:'short', day:'numeric', year: t.date.slice(0,4) === String(new Date().getFullYear()) ? undefined : 'numeric'})}</div>` : '') +
