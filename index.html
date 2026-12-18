@@ -1620,24 +1620,35 @@ function renderBudget(){
    then each balance with its rate, deadline and buttons, and the card's charges and payments. */
 /* Card cycle: with a statement day, split the card into what the last statement asks for and what's piling up
    for the next one. Worked out from the balance, the charges and the payments in the app (no interest), so it's "about". */
+/* A log line is a payment to one of these debts: by its debt id (newer lines), or for older lines by the name
+   followed by nothing, " (automatic)", " (paid off!)" or " from …" (Got extra money). */
+function paidTo(ms){
+  const ids = new Set(ms.map(d => d.id)), pre = ms.map(d => 'Paid ' + d.name);
+  return l => l.debtId ? ids.has(l.debtId) : pre.some(p => { const t = String(l.text || ''); if (!t.startsWith(p)) return false; const r = t.slice(p.length); return r === '' || /^ (\(automatic\)|\(paid off!\)|from )/.test(r); });
+}
 function dayOfMonth(y, m, day){ const dim = new Date(y, m + 1, 0).getDate(); return new Date(y, m, Math.min(day, dim)); }
 function cardCycle(ms, t0){
+  if (ms.some(d => d.inBudget)) return null;
   const sd = ms.find(d => d.stmtDay); if (!sd) return null;
   const t = t0 || today(), S = sd.stmtDay, pd = ms.find(d => d.payDay), D = pd ? pd.payDay : null;
   let L = dayOfMonth(t.getFullYear(), t.getMonth(), S); if (L > t) L = dayOfMonth(t.getFullYear(), t.getMonth() - 1, S);
   const N = dayOfMonth(L.getFullYear(), L.getMonth() + 1, S);
   const dueAfter = x => { if (!D) return null; let d = dayOfMonth(x.getFullYear(), x.getMonth(), D); if (d <= x) d = dayOfMonth(x.getFullYear(), x.getMonth() + 1, D); return d; };
+  const P = dayOfMonth(L.getFullYear(), L.getMonth() - 1, S), prevDue = dueAfter(P);
   const due = dueAfter(L), nextDue = dueAfter(N), Li = isoDay(L), ti = isoDay(t);
-  const ids = new Set(ms.map(d => 'debt:' + d.id)), names = ms.map(d => 'Paid ' + d.name);
+  const ids = new Set(ms.map(d => 'debt:' + d.id)), isPay = paidTo(ms);
   const charges = state.tx.filter(x => ids.has(x.method) && x.date > Li && x.date <= ti);
   const cycle = Math.round(sum(charges, x => n(x.amount)) * 100) / 100;
-  const paid = Math.round(sum(state.log.filter(l => l.date > Li && l.date <= ti && n(l.amount) > 0 && names.some(nm => l.text === nm || l.text.startsWith(nm + ' ('))), l => n(l.amount)) * 100) / 100;
+  const paidIn = (a, b) => Math.round(sum(state.log.filter(l => l.date > a && l.date <= b && n(l.amount) > 0 && isPay(l)), l => n(l.amount)) * 100) / 100;
+  const paid = paidIn(Li, ti);
   const bal = sum(ms, d => n(d.balance));
   const stmt = Math.max(0, Math.round((bal - cycle + paid) * 100) / 100), left = Math.max(0, Math.round((bal - cycle) * 100) / 100);
   const full = ms.every(d => d.payInFull), minDue = sum(ms.filter(d => !d.payInFull), d => n(d.minPay));
   const minLeft = Math.max(0, Math.round((Math.min(minDue, stmt) - paid) * 100) / 100);
+  // the bill from the statement before: if its due date has passed and its minimum still isn't covered, keep flagging it
+  const prevMissed = prevDue && prevDue < t && daysBetween(isoDay(prevDue), ti) <= 31 && bal > 0.005 && !ms.every(d => d.payInFull) && state.log.some(l => n(l.amount) > 0 && isPay(l)) ? Math.max(0, Math.round((minDue - paidIn(isoDay(P), ti)) * 100) / 100) : 0;
   const len = Math.max(1, daysBetween(Li, isoDay(N))), gone = daysBetween(Li, ti);
-  return {L:Li, N:isoDay(N), due: due && isoDay(due), nextDue: nextDue && isoDay(nextDue), past: !!due && t > due, cycle, count: charges.length, paid, stmt, left, full, minDue, minLeft, pct: Math.min(100, gone / len * 100), daysLeft: len - gone, auto: !!(pd && pd.autopay !== false)};
+  return {L:Li, N:isoDay(N), due: due && isoDay(due), nextDue: nextDue && isoDay(nextDue), past: !!due && t > due, cycle, count: charges.length, paid, stmt, left, full, minDue, minLeft, pct: Math.min(100, gone / len * 100), daysLeft: len - gone, auto: !!(pd && pd.autopay !== false), prevDue: prevDue && isoDay(prevDue), prevMissed};
 }
 function cycleHtml(ms){
   const c = cardCycle(ms);
@@ -1655,7 +1666,7 @@ function cycleHtml(ms){
   return `<div class="cycle"><h4>This card’s cycle</h4>
     <div class="meter" role="progressbar" aria-label="Days through this statement cycle" aria-valuenow="${Math.round(c.pct)}" aria-valuemin="0" aria-valuemax="100"><i style="width:${c.pct.toFixed(1)}%"></i></div>
     <div class="ends"><span>Statement ${dayLabel(c.L)}</span><span>Next ${dayLabel(c.N)} · ${c.daysLeft === 1 ? 'tomorrow' : 'in ' + c.daysLeft + ' days'}</span></div>
-    <ul class="rows" style="margin-top:6px">${first}
+    <ul class="rows" style="margin-top:6px">${c.prevMissed > 0.005 ? `<li><span>Was due ${dayLabel(c.prevDue)}<br><span class="small muted">From the statement before. Pay it as soon as you can.</span></span><span class="r late">Not paid yet<br><span class="small">Min ${fmt.format(c.prevMissed)}</span></span></li>` : ''}${first}
       <li><span>On this cycle so far<br><span class="small muted">${c.count} charge${c.count === 1 ? '' : 's'} · on the ${dayLabel(c.N)} statement${c.nextDue ? ', due ' + dayLabel(c.nextDue) : ''}</span></span><span class="r">${fmt.format(c.cycle)}</span></li></ul>
     <p class="small muted" style="margin:4px 0 0">Worked out from what’s logged here, without interest. Your bank app has the exact numbers.</p></div>`;
 }
@@ -2191,7 +2202,7 @@ function applyAutopays(){
       d.balance = Math.max(0, Math.round((n(d.balance) + interest - pay) * 100) / 100);
       const dueIso = isoDay(due);
       if (state.chequing && (!state.chequing.updated || state.chequing.updated < dueIso)) state.chequing.balance = Math.round((n(state.chequing.balance) - pay) * 100) / 100;
-      state.log.push({date: dueIso, text: 'Paid ' + d.name + ' (automatic)' + (d.balance === 0 ? ' (paid off!)' : ''), amount: Math.round(pay * 100) / 100});
+      state.log.push({date: dueIso, text: 'Paid ' + d.name + ' (automatic)' + (d.balance === 0 ? ' (paid off!)' : ''), amount: Math.round(pay * 100) / 100, debtId: d.id});
       state.bills.filter(b => b.debtId === d.id).forEach(b => { const mk3 = dueIso.slice(0,7); state.checks[mk3] = state.checks[mk3] || {}; state.checks[mk3][b.id] = true; });
       d.lastAuto = dueIso; changed = true;
       cur = addMonths(cur, 1);
@@ -2325,7 +2336,7 @@ function extraMoney(){
     if (dest === 'savings'){ addSavings(a, type); logEntry(type + ' saved to emergency fund', a); }
     else if (dest.startsWith('debt:')){
       const d = state.debts.find(x => x.id === dest.slice(5));
-      if (d){ d.balance = Math.max(0, Math.round((n(d.balance) - a) * 100) / 100); logEntry('Paid ' + d.name + ' from ' + type.toLowerCase() + (d.balance === 0 ? ' (paid off!)' : ''), a); }
+      if (d){ d.balance = Math.max(0, Math.round((n(d.balance) - a) * 100) / 100); logEntry('Paid ' + d.name + ' from ' + type.toLowerCase() + (d.balance === 0 ? ' (paid off!)' : ''), a, d.id); }
     } else logEntry(type + ' kept in chequing', a);
   });
 }
@@ -2465,7 +2476,7 @@ dlg.addEventListener('close', () => {
   onSubmit = null; onDelete = null;
 });
 let onDelete = null;
-function logEntry(text, amount){ state.log.push({date: isoDay(today()), text, amount}); if (state.log.length > 2000) state.log = state.log.slice(-2000); }
+function logEntry(text, amount, debtId){ state.log.push(debtId ? {date: isoDay(today()), text, amount, debtId} : {date: isoDay(today()), text, amount}); if (state.log.length > 2000) state.log = state.log.slice(-2000); }
 
 function debtForm(d){
   d = d || {};
@@ -2520,7 +2531,7 @@ function payDebt(did){
     if (!d || a <= 0) return;
     d.balance = Math.max(0, Math.round((n(d.balance) - a)*100)/100);
     if (fd.get('fromCheq') && state.chequing) state.chequing.balance = Math.round((n(state.chequing.balance) - a) * 100) / 100;
-    logEntry('Paid ' + d.name + (d.balance === 0 ? ' (paid off!)' : ''), a);
+    logEntry('Paid ' + d.name + (d.balance === 0 ? ' (paid off!)' : ''), a, d.id);
   });
 }
 function transfer(did){
@@ -2771,7 +2782,8 @@ function txSearch(q){
   const hits = state.tx.filter(t => { const h = hay(t); return words.every(w => h.includes(w.replace(/^\$/, ''))); })
     .sort((a,b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
   const m = ym(new Date()), y = m.slice(0,4), tot = f => Math.round(sum(hits.filter(f), t => n(t.amount)) * 100) / 100;
-  return {hits, month: tot(t => t.date.slice(0,7) === m), year: tot(t => t.date.slice(0,4) === y), all: tot(() => true)};
+  const from = isoDay(new Date(today().getFullYear() - 1, today().getMonth(), today().getDate() + 1));
+  return {hits, month: tot(t => t.date.slice(0,7) === m), year: tot(t => t.date.slice(0,4) === y), all: tot(t => t.date >= from)};
 }
 function txResults(list, colorOf){
   const r = txSearch(spendQuery);
@@ -2800,8 +2812,10 @@ function oftenBuys(limit){
   });
   return Object.values(g).filter(e => e.count >= 3).sort((a,b) => b.count - a.count || b.last.localeCompare(a.last)).slice(0, limit);
 }
+let chipItems = {bm: [], often: []};
 function chipsHtml(){
-  const bm = bookmarks(), often = oftenBuys(Math.max(0, 6 - bm.length));
+  const bm = bookmarks().slice(), often = oftenBuys(Math.max(0, 6 - bm.length));
+  chipItems = {bm, often};
   if (!bm.length && !often.length) return '';
   const chip = (b, i, kind) => `<button type="button" class="chip ${kind === 'often' ? 'often' : ''}" data-chip="${kind}:${i}" title="${esc(b.desc)}, ${fmt.format(n(b.amount))}">${esc(b.desc)} <b>${fmt.format(n(b.amount))}</b></button>`;
   return `<div class="chips" aria-label="Quick fill">${bm.length ? `<span class="ck">Saved</span>${bm.map((b, i) => chip(b, i, 'bm')).join('')}` : ''}${often.length ? `<span class="ck">Often</span>${often.map((b, i) => chip(b, i, 'often')).join('')}` : ''}</div>
@@ -2841,7 +2855,7 @@ function wireTxForm(isNew){
   let touched = !isNew, mTouched = !isNew;
   $('#x-cat').addEventListener('change', () => touched = true);
   form.querySelectorAll('[data-chip]').forEach(c => c.addEventListener('click', () => {
-    const [kind, i] = c.dataset.chip.split(':'), b = (kind === 'bm' ? bookmarks() : oftenBuys(6 - bookmarks().length))[+i]; if (!b) return;
+    const [kind, i] = c.dataset.chip.split(':'), b = (chipItems[kind] || [])[+i]; if (!b) return;
     $('#x-amt').value = n(b.amount).toFixed(2); $('#x-desc').value = b.desc;
     if (categories().some(x => x.v === b.cat)) $('#x-cat').value = b.cat;
     if (methods().some(m => m.v === b.method)){ $('#x-m').value = b.method; $('#x-warn').textContent = methodWarn(b.method); }
