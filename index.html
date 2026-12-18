@@ -2006,6 +2006,44 @@ function cycleHtml(ms){
       <li><span>On this cycle so far<br><span class="small muted">${c.count} charge${c.count === 1 ? '' : 's'} · on the ${dayLabel(c.N)} statement${c.nextDue ? ', due ' + dayLabel(c.nextDue) : ''}</span></span><span class="r">${fmt.format(c.cycle)}</span></li></ul>
     <p class="small muted" style="margin:4px 0 0">Worked out from what’s logged here, without interest. Your bank app has the exact numbers.</p></div>`;
 }
+/* What the bank itself said, from its alerts (see bankAlert): the newest balance, rolled forward with what the app
+   logged since, and payments the bank received that aren't logged here. */
+function bankCheck(ms){
+  const ids = new Set(ms.map(d => 'debt:' + d.id)), isPay = paidTo(ms);
+  const b = ms.map(d => (state.bankBal || {})[d.id]).filter(Boolean).sort((x,y) => (y.date + (y.ts || 0)).localeCompare(x.date + (x.ts || 0)))[0] || null;
+  let r = null;
+  if (b && daysBetween(b.date, isoDay(today())) <= 45){
+    const since = Math.round(sum(state.tx.filter(x => ids.has(x.method) && x.affects !== false && x.date > b.date), x => n(x.amount)) * 100) / 100;
+    const paid = Math.round(sum(state.log.filter(l => l.date > b.date && n(l.amount) > 0 && isPay(l)), l => n(l.amount)) * 100) / 100;
+    const expect = Math.round((b.amt + since - paid) * 100) / 100, app = Math.round(sum(ms, d => n(d.balance)) * 100) / 100;
+    r = {b, since, paid, expect, app, gap: Math.round((app - expect) * 100) / 100};
+  }
+  const t0 = isoDay(today());
+  const missing = (state.bankPays || []).filter(p => !p.ok && ms.some(d => d.id === p.debtId) && daysBetween(p.date, t0) <= 45
+    && !state.log.some(l => n(l.amount) > 0 && isPay(l) && Math.abs(n(l.amount) - p.amt) < 0.01 && daysBetween(p.date, l.date) >= -4 && daysBetween(p.date, l.date) <= 7));
+  return {r, missing};
+}
+function bankHtml(ms){
+  const {r, missing} = bankCheck(ms);
+  if (!r && !missing.length) return '';
+  const single = ms.length === 1;
+  let h = '';
+  if (r){
+    const ok = Math.abs(r.gap) < 1;
+    h += `<li><span>Bank alert, ${dayLabel(r.b.date)}<br><span class="small muted">${ok ? 'Matches what’s logged here.' : `With ${r.since || r.paid ? 'what’s logged since' : 'nothing logged since'}, that’s about ${fmt.format(r.expect)} now. The app shows ${fmt.format(r.app)}, ${fmt.format(Math.abs(r.gap))} ${r.gap > 0 ? 'more' : 'less'}.`}</span></span><span class="r ${ok ? 'ok' : ''}">${fmt.format(r.b.amt)}</span></li>`;
+  }
+  missing.forEach(p => { h += `<li><span>Payment the bank got, ${dayLabel(p.date)}<br><span class="small muted">Not logged here yet.</span></span><span class="r">${fmt.format(p.amt)}<br><button class="btn small" data-bankpay="${esc(p.msgId)}">Log it</button> <button class="btn small" data-bankpay-ok="${esc(p.msgId)}">Skip</button></span></li>`; });
+  const fix = r && Math.abs(r.gap) >= 1 && single ? `<div class="btns"><button class="btn small" data-bankfix="${ms[0].id}">Use the bank’s number</button></div>` : '';
+  return `<div class="cycle"><h4>From your bank’s alerts</h4><ul class="rows" style="margin-top:6px">${h}</ul>${fix}
+    ${r && Math.abs(r.gap) >= 1 ? '<p class="small muted" style="margin:4px 0 0">Charges from the last day or two may still be pending at the bank, and its alerts may leave them out.</p>' : ''}</div>`;
+}
+function bankFix(did){
+  const d = state.debts.find(x => x.id === did); if (!d) return;
+  const {r} = bankCheck([d]); if (!r || Math.abs(r.gap) < 1) return;
+  const old = n(d.balance); d.balance = Math.max(0, r.expect);
+  logEntry(`Balance from bank alert: ${d.name} ${d.balance > old ? '+' : '−'}${fmt.format(Math.abs(d.balance - old))}`);
+  save(); render(); toast('Balance updated');
+}
 function groupFold(u, maxBal, subOf){
   const ms = u.members.slice().sort((a,b) => n(b.balance) - n(a.balance)), tot = n(u.balance) || 1;
   const ids = new Set(ms.map(d => 'debt:' + d.id));
@@ -2029,7 +2067,7 @@ function groupFold(u, maxBal, subOf){
   const body = `<p class="small muted" style="margin:0 0 4px">${fmt.format(n(u.balance))} on one card, split into ${ms.length} balances</p>
     <div class="bar gbar" role="img" aria-label="${esc(u.name)} by balance">${ms.map(d => `<span style="flex-grow:${n(d.balance)};background:${debtColor(d)}" title="${esc(d.name)}"></span>`).join('')}</div>
     <div class="calkey" style="margin:6px 0 4px">${ms.map(d => `<span><i class="cdot" style="background:${debtColor(d)}"></i>${esc(d.name)} ${Math.round(n(d.balance) / tot * 100)}%</span>`).join('')}</div>
-    ${cycleHtml(ms)}
+    ${cycleHtml(ms)}${bankHtml(ms)}
     ${ms.map(part).join('')}
     <h3 style="margin:16px 0 4px">Charges</h3>${charges.length ? `<ul class="rows">${charges.slice(0, 8).map(txRow).join('')}</ul>${charges.length > 8 ? fold(u.id + '-tx', 'Older charges', charges.length - 8 + ' more', `<ul class="rows">${charges.slice(8).map(txRow).join('')}</ul>`, 'inline') : ''}` : '<p class="small muted">No purchases logged on this card.</p>'}
     <h3 style="margin:16px 0 4px">Payments</h3>${pays.length ? `<ul class="rows">${pays.slice(0, 8).map(payRow).join('')}</ul>` : '<p class="small muted">No payments logged yet.</p>'}`;
@@ -2059,7 +2097,7 @@ function renderDebts(){
       </div>
       ${d.note ? `<p class="note">${esc(d.note)}</p>` : ''}
       ${unset ? `<p class="note">Add the rate after 0% ends. Until then the plan assumes ${state.assumedPostApr}%.</p>` : ''}
-      ${planHtml(d)}${d.planCount ? '' : cycleHtml([d])}
+      ${planHtml(d)}${d.planCount ? '' : cycleHtml([d])}${bankHtml([d])}
       <div class="btns"><button class="btn small primary" data-pay="${d.id}">Log payment</button>
       ${!d.payInFull && n(d.balance) > 0 ? `<button class="btn small" data-transfer="${d.id}">Move to 0% offer</button>` : ''}
       <button class="btn small" data-edit-debt="${d.id}">Edit</button></div>`;
@@ -3024,12 +3062,12 @@ function editDebt(did){
   onDelete = () => { state.debts = state.debts.filter(x => x.id !== did); logEntry('Removed ' + d.name); };
   openDialog('Edit ' + esc(d.name), debtForm(d), 'Save changes', fd => readDebt(fd, d), '<button class="btn danger" value="delete" formnovalidate style="margin-right:auto">Delete</button>');
 }
-function payDebt(did){
+function payDebt(did, amt, date){
   const options = state.debts.filter(d => n(d.balance) > 0 || d.id === did);
   if (!options.length) return;
   const sel = did || (sortTargets(activeDebts().filter(d => n(d.balance) > 0 && !d.inBudget).map(d => ({...d, bal:n(d.balance)})), simStart())[0] || options[0]).id;
   openDialog('Log a payment', `<label for="p-d">Paid to</label><select id="p-d" name="debt">${options.map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>${esc(d.name)} (${fmt.format(n(d.balance))})</option>`).join('')}</select>
-    <label for="p-a">Amount</label><input id="p-a" name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" required>
+    <label for="p-a">Amount</label><input id="p-a" name="amount" type="number" inputmode="decimal" step="0.01" min="0.01" required${amt ? ` value="${n(amt).toFixed(2)}"` : ''}>
     ${state.chequing ? `<label class="check"><input type="checkbox" name="fromCheq" checked> Paid from ${esc(state.chequing.name)}</label>` : ''}
     <p class="hint">This lowers the balance. If the statement shows a different number after interest, use Edit to set the exact balance.</p>`, 'Log payment', fd => {
     const d = state.debts.find(x => x.id === fd.get('debt')); const a = n(fd.get('amount'));
@@ -3037,6 +3075,7 @@ function payDebt(did){
     d.balance = Math.max(0, Math.round((n(d.balance) - a)*100)/100);
     if (fd.get('fromCheq') && state.chequing) state.chequing.balance = Math.round((n(state.chequing.balance) - a) * 100) / 100;
     logEntry('Paid ' + d.name + (d.balance === 0 ? ' (paid off!)' : ''), a, d.id);
+    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= isoDay(today())) state.log[state.log.length - 1].date = date;  // logged from a bank alert: keep the bank's day
   });
 }
 function transfer(did){
@@ -3477,8 +3516,10 @@ function syncMsg(t){ syncNote = t; if (tab === 'spend' || tab === 'overview') re
 const gScript = () => (state.gmailScript && state.gmailScript.url && state.gmailScript.key) ? state.gmailScript : null;
 async function gmailApi(){
   const mcp = await getMcp();
+  const page = async (q, n, cursor) => { const res = await mcp.callTool('Gmail', 'search_threads', cursor ? {query: q, pageSize: n, pageToken: cursor} : {query: q, pageSize: n}); const p = (res && res.payload) || {}; return {messages: (Array.isArray(p.threads) ? p.threads : []).flatMap(th => Array.isArray(th.messages) ? th.messages : []), next: p.nextPageToken || null}; };
   if (mcp) return {
-    search: async (q, n) => { const res = await mcp.callTool('Gmail', 'search_threads', {query: q, pageSize: n}); const p = (res && res.payload) || {}; return (Array.isArray(p.threads) ? p.threads : []).flatMap(th => Array.isArray(th.messages) ? th.messages : []); },
+    search: async (q, n) => (await page(q, n)).messages,
+    page: page,
     body: async (id, q) => { const full = await mcp.callTool('Gmail', 'get_message', {messageId: id, messageFormat: 'PLAIN_TEXT'}); const p = (full && full.payload) || {}; return (p.plaintextBody || '') + ' ' + (p.snippet || ''); }
   };
   const g = gScript(); if (!g) return null;
@@ -3490,7 +3531,9 @@ async function gmailApi(){
     if (j.error) throw Object.assign(new Error(j.error), {code: j.error === 'key' ? 'script_key' : 'script_err'});
     return j;
   };
-  return { search: async (q, n) => (await call({q, n})).messages || [], body: async (id, q) => (await call({q, id})).text || '' };
+  // Scripts copied before paging (no "v") always answer the newest page, so paging stops after one page with them.
+  return { search: async (q, n) => (await call({q, n})).messages || [], body: async (id, q) => (await call({q, id})).text || '',
+    page: async (q, n, cursor) => { const start = Number(cursor) || 0; const j = await call(start ? {q, n, start} : {q, n}); return {messages: j.messages || [], next: j.v >= 2 && j.more ? String(start + n) : null, old: !(j.v >= 2)}; } };
 }
 function gmailScriptCode(key){
   const qs = [ALERT_Q, ...BILL_EMAILS.map(b => b.query)];
@@ -3502,14 +3545,15 @@ function doGet(e) {
   const p = (e && e.parameter) || {};
   if (p.key !== KEY) return out({error: 'key'});
   if (SEARCHES.indexOf(p.q) < 0) return out({error: 'search'});
-  const threads = GmailApp.search(p.q, 0, Math.min(100, Number(p.n) || 50));
+  const max = Math.min(100, Number(p.n) || 50), start = Math.max(0, Math.min(5000, Number(p.start) || 0));
+  const threads = GmailApp.search(p.q, start, max);
   const msgs = [];
   threads.forEach(t => t.getMessages().forEach(m => msgs.push({id: m.getId(), subject: m.getSubject(), date: m.getDate().toISOString(), msg: m})));
   if (p.id) {
     const m = msgs.filter(x => x.id === p.id)[0];
     return m ? out({text: m.msg.getPlainBody().slice(0, 20000)}) : out({error: 'id'});
   }
-  return out({messages: msgs.map(x => ({id: x.id, subject: x.subject, date: x.date}))});
+  return out({v: 2, more: threads.length === max, messages: msgs.map(x => ({id: x.id, subject: x.subject, date: x.date}))});
 }
 function out(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 `;
@@ -3589,6 +3633,34 @@ function defaultMethod(){
   return ev ? 'debt:' + ev.id : 'debit';
 }
 let alertsBusy = false;
+const MORE_NOTE = old => old ? 'There may be older purchase emails this sync couldn’t reach. Open Connect Gmail and copy the script again to read them all.' : 'There were a lot of purchase emails, so some older ones are left for the next sync.';
+/* Bank alerts that aren't purchases are still hard data: "The balance on your Amex Card … is CA$2,075.81 as of Dec 16"
+   and "We received a payment of CA$100.00 on Dec 11" / "… Payment $100.00". Keep the newest balance per card and the
+   recent payments, so the card's fold can compare them with the app. Returns true when the email was one of these. */
+function bankAlert(m){
+  const subj = String(m.subject || ''), text = subj.replace(/^.*?\bO(?:MB|BM)\b\s*\|?\s*/i, '');
+  const amtOf = t => { const x = t.match(/(?:CA)?\$\s?(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d*\.\d{2})/); return x ? money(x[1]) : null; };
+  const whenOf = () => { const x = text.match(/\b(?:as of|on)\s+([A-Za-z]{3,9}\.? \d{1,2},? \d{4})/i); const d = x && parseDate(x[1]); if (d) return d; const t = m.date ? new Date(m.date) : null; return t && !isNaN(t) ? isoDay(t) : isoDay(today()); };
+  const debtIdOf = () => { const meth = guessMethod(text); return meth && meth.startsWith('debt:') ? meth.slice(5) : null; };
+  const ts = m.date ? Date.parse(m.date) || Date.now() : Date.now();
+  if (/\bbalance\b/i.test(text) && !/available|threshold|below|credit limit|minimum/i.test(text)){
+    const amt = amtOf(text), did = debtIdOf();
+    if (amt == null || !did) return /\bbalance (on|is|of)\b/i.test(text);
+    state.bankBal = state.bankBal || {};
+    const prev = state.bankBal[did], date = whenOf();
+    if (!prev || date > prev.date || (date === prev.date && ts >= (prev.ts || 0))) state.bankBal[did] = {amt: Math.round(amt * 100) / 100, date, ts};
+    return true;
+  }
+  if (/\bpayment\b/i.test(text) && !/minimum|due|scheduled|upcoming|reminder|declined|returned/i.test(text)){
+    const amt = amtOf(text), did = debtIdOf();
+    if (amt == null || !did || amt <= 0) return true;
+    state.bankPays = (state.bankPays || []).filter(p => p.msgId !== m.id);
+    state.bankPays.push({msgId: m.id, debtId: did, amt: Math.round(amt * 100) / 100, date: whenOf()});
+    state.bankPays = state.bankPays.slice(-40);
+    return true;
+  }
+  return false;
+}
 async function syncAlerts(fromClick){
   if (GUEST){ if (fromClick) toast('Not in guest mode'); return; }
   const st0 = state;
@@ -3597,13 +3669,26 @@ async function syncAlerts(fromClick){
   if (alertsBusy) return; alertsBusy = true;
   if (fromClick) syncMsg('Checking Gmail…');
   try {
-    const msgs = await gm.search(ALERT_Q, 50);
-    if (GUEST || state !== st0) return;  // switched account while Gmail answered
-    const seen = new Set(state.synced || []), got = new Set();
+    // Gmail answers 50 emails at a time, newest first. Keep reading older pages until one is all emails we've
+    // already seen, so a week without opening the app (2 emails per tap) doesn't drop purchases past the first 50.
+    const seen = new Set(state.synced || []), got = new Set(), msgs = [];
+    let cursor = null, pages = 0, oldScript = false, capped = false;
+    do {
+      const pg = await gm.page(ALERT_Q, 50, cursor);
+      if (GUEST || state !== st0) return;  // switched account while Gmail answered
+      const list = (pg.messages || []).filter(m => m && m.id);
+      list.forEach(m => msgs.push(m)); oldScript = !!pg.old;
+      if (!list.some(m => !seen.has(m.id))) break;
+      cursor = pg.next; pages++;
+      if (cursor && pages >= 8){ capped = true; break; }
+    } while (cursor);
+    if (oldScript && msgs.length >= 50 && msgs.every(m => !seen.has(m.id))) capped = true;
     pending = [];
+    let bankSeen = 0;
     for (const m of msgs){
       if (!m || !m.id || seen.has(m.id) || got.has(m.id)) continue;
       got.add(m.id);
+      if (bankAlert(m)){ state.synced.push(m.id); bankSeen++; continue; }
       const a = parseAlert(m.subject);
       if (a.amt == null || !isFinite(a.amt) || a.amt === 0) continue;
       if (/\bpayments?\b|thank you|paiement|deposit|e-?transfer|transfer (to|from)|signed in|\bbalance (on|is|of)\b|available credit|statement (is )?(ready|available)|minimum payment|payment (is )?due/i.test(m.subject || '')){ state.synced.push(m.id); continue; }
@@ -3631,8 +3716,8 @@ async function syncAlerts(fromClick){
       });
       const added = pending.length; pending = [];
       state.synced = state.synced.slice(-600); trimTx(); save();
-      syncMsg(`Added ${added} purchase${added === 1 ? '' : 's'} from your phone. Change any budget with the dropdown in Spending.`);
-    } else syncMsg(fromClick ? 'No new purchases from your phone yet.' : '');
+      syncMsg(`Added ${added} purchase${added === 1 ? '' : 's'} from your phone. Change any budget with the dropdown in Spending.` + (capped ? ' ' + MORE_NOTE(oldScript) : ''));
+    } else { if (bankSeen) save(); syncMsg(capped ? MORE_NOTE(oldScript) : fromClick ? 'No new purchases from your phone yet.' + (oldScript ? ' Your Google script is an older copy that reads only the newest 50 emails: open Connect Gmail and copy the script again.' : '') : ''); }
   } catch(e){
     const c = e && e.code;
     const msg = gmailError(c) || (c === 'server_not_connected' ? 'Add Gmail in claude.ai Settings → Connectors, then try again.'
@@ -3678,9 +3763,15 @@ function syncHelp(){
   <h3 style="margin-top:14px">Android (any bank notification)</h3>
   <ol class="small" style="padding-left:20px;margin:6px 0">
     <li>Install <strong>MacroDroid</strong> (free).</li>
-    <li>Trigger: <strong>Notification received</strong>, and pick your CIBC, TD and AMEX apps.</li>
-    <li>Action: <strong>Send email</strong> to your Gmail, subject <strong>OMB |</strong> followed by the notification text.</li>
+    <li>Trigger: <strong>Notification received</strong>, and pick Google Wallet and your CIBC, TD, MBNA and AMEX apps.</li>
+    <li>Action: <strong>Send email</strong> to your Gmail, subject <strong>OMB |</strong> followed by the notification title and text.</li>
   </ol>
+  <h3 style="margin-top:14px">So nothing gets missed</h3>
+  <ul class="small" style="padding-left:20px;margin:6px 0">
+    <li>In Android settings, set MacroDroid’s battery use to <strong>Unrestricted</strong>. Phones quietly stop apps that aren’t, and that’s the most common reason a purchase never arrives.</li>
+    <li>In each bank app, turn on purchase alerts for every amount, plus balance and payment alerts where offered. Balance and payment alerts let each card check itself against the bank (Debts → the card).</li>
+    <li>Once a month, download a <strong>QFX</strong> file from each card and import it (Spending → Import). It fills any gaps and skips what you already have.</li>
+  </ul>
   <p class="small" style="margin-top:10px">Then tap <strong>Sync phone purchases</strong>. Once you’ve allowed Gmail, new purchases show up each time you open this page.</p>
   ${IN_CLAUDE ? '' : `<div class="btns"><button type="button" class="btn small primary" data-act="gs-setup">${gScript() ? 'Gmail connected: change' : 'Connect Gmail for the website'}</button></div>`}`, 'Got it', () => {});
 }
@@ -3812,28 +3903,72 @@ function interpret(rows){
   if (h && h.debit == null && h.credit == null && out.length && out.filter(o => o.amt < 0).length > out.length / 2) out.forEach(o => o.amt = -o.amt);
   return out;
 }
+/* OFX / QFX / QBO (the "Quicken" or "Money" download most Canadian banks offer). Unlike CSV, every row carries the
+   bank's own id (FITID), so importing the same file twice never doubles up, and the file states the balance. */
+function parseOFX(text){
+  const t = String(text || '');
+  if (!/<OFX>/i.test(t)) return null;
+  const tag = (blk, name) => { const m = blk.match(new RegExp('<' + name + '>\\s*([^<\\r\\n]*)', 'i')); return m ? m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').trim() : ''; };
+  const day = v => { const m = String(v).match(/^(\d{4})(\d{2})(\d{2})/); return m ? mk(+m[1], +m[2], +m[3]) : null; };
+  const card = /<CCSTMTRS>/i.test(t), acct = tag(t, 'ACCTID');
+  const rows = [];
+  t.split(/<STMTTRN>/i).slice(1).forEach(blk => {
+    blk = blk.split(/<\/STMTTRN>/i)[0];
+    const date = day(tag(blk, 'DTPOSTED') || tag(blk, 'DTUSER')), amt = money(tag(blk, 'TRNAMT'));
+    if (!date || amt == null || !isFinite(amt) || amt === 0) return;
+    const name = tag(blk, 'NAME'), memo = tag(blk, 'MEMO');
+    const desc = (name && memo && !memo.toUpperCase().startsWith(name.toUpperCase()) && memo.length < 40 ? name + ' ' + memo : name || memo).replace(/\s+/g, ' ').trim();
+    rows.push({date, desc: desc || 'Bank transaction', amt: -amt, fitid: tag(blk, 'FITID') ? acct.slice(-4) + ':' + tag(blk, 'FITID') : null});
+  });
+  const lb = t.match(/<LEDGERBAL>([\s\S]*?)(<\/LEDGERBAL>|<AVAILBAL>|<\/STMTRS>|<\/CCSTMTRS>)/i);
+  let ledger = null;
+  if (lb){ const v = money(tag(lb[1], 'BALAMT')), d = day(tag(lb[1], 'DTASOF')); if (v != null && isFinite(v)) ledger = {amt: Math.round((card ? Math.abs(v) : v) * 100) / 100, date: d}; }
+  return {rows, ledger, card, last4: acct.replace(/\D/g, '').slice(-4)};
+}
+let impLedger = null;
 function importDialog(){
-  impRows = [];
-  openDialog('Import from your bank', `<p class="small">On your bank’s website, download your recent transactions as a CSV file, then choose it here. CIBC, TD and AMEX files all work. Payments and deposits are left unticked.</p>
+  impRows = []; impLedger = null;
+  openDialog('Import from your bank', `<p class="small">On your bank’s website, download your recent transactions and choose the file here. Pick <strong>QFX / Quicken</strong> or <strong>OFX</strong> if your bank offers it: it carries the bank’s own ids, so nothing doubles up, and the real balance. CSV works too. Payments and deposits are left unticked.</p>
     <label for="i-acct">These transactions are from</label><select id="i-acct" name="method">${methods().filter(m => m.v !== 'cash').map(m => `<option value="${m.v}">${esc(m.l)}</option>`).join('')}</select>
     <label class="check" id="i-bal-wrap"><input type="checkbox" name="addBal" id="i-bal" checked> Add these charges to the card’s balance <span class="small muted">(untick if you already set the balance from your statement)</span></label>
-    <label for="i-file">CSV file</label><input id="i-file" type="file" accept=".csv,text/csv,text/plain">
+    <label class="check" id="i-led-wrap" hidden><input type="checkbox" name="useLedger" id="i-led"> <span id="i-led-text"></span></label>
+    <label for="i-file">QFX, OFX or CSV file</label><input id="i-file" type="file" accept=".qfx,.ofx,.qbo,.csv,text/csv,text/plain,application/x-ofx,application/vnd.intu.qfx">
     <p class="hint" id="i-msg"></p><div id="i-prev"></div>`, 'Import', fd => {
-    const method = fd.get('method'), addBal = !!fd.get('addBal');
+    const method = fd.get('method'), useLedger = !!(impLedger && fd.get('useLedger') && method.startsWith('debt:')), addBal = !!fd.get('addBal') && !useLedger;
     const picked = fd.getAll('inc').map(Number);
     picked.forEach(i => { const r = impRows[i]; if (!r) return;
       const t = {id:id(), src:'import', date:r.date, amount:Math.round(r.amt*100)/100, desc:r.desc, cat: fd.get('cat-'+i) || 'other', method, affects: addBal, key: txKey(r.date, r.amt, r.desc)};
+      if (r.fitid) t.fitid = r.fitid;
       state.tx.push(t); applyTx(t, 1); if (t.cat !== guessCat(t.desc)) learn(t); });
     if (picked.length) logEntry('Imported ' + picked.length + ' transactions to ' + methodLabel(method));
+    if (useLedger){
+      const d = state.debts.find(x => 'debt:' + x.id === method);
+      if (d){ const old = n(d.balance); d.balance = impLedger.amt; logEntry(`Balance from bank file: ${d.name} ${fmt.format(impLedger.amt)}${impLedger.date ? ' as of ' + dayLabel(impLedger.date) : ''} (was ${fmt.format(old)})`); }
+    }
     trimTx();
   });
   const acct = $('#i-acct');
-  const syncBal = () => { $('#i-bal-wrap').hidden = !acct.value.startsWith('debt:'); if (impRows.length) showPreview(); };
+  const syncBal = () => {
+    const card = acct.value.startsWith('debt:');
+    $('#i-bal-wrap').hidden = !card;
+    $('#i-led-wrap').hidden = !(card && impLedger);
+    if (impLedger) $('#i-led-text').textContent = `Set the card’s balance to the file’s ${fmt.format(impLedger.amt)}${impLedger.date ? ' (as of ' + dayLabel(impLedger.date) + ')' : ''} instead`;
+    if (impRows.length) showPreview();
+  };
   acct.addEventListener('change', syncBal); syncBal();
   $('#i-file').addEventListener('change', e => {
     const f = e.target.files && e.target.files[0]; if (!f) return;
     const rd = new FileReader();
-    rd.onload = () => { impRows = interpret(parseCSV(String(rd.result))); showPreview(); };
+    rd.onload = () => {
+      const ofx = parseOFX(String(rd.result));
+      if (ofx){
+        impRows = ofx.rows; impLedger = ofx.ledger;
+        const d = ofx.last4 && state.debts.find(x => x.last4 && String(x.last4) === ofx.last4);
+        if (d && methods().some(m => m.v === 'debt:' + d.id)) acct.value = 'debt:' + d.id;
+        else if (!ofx.card && methods().some(m => m.v === 'debit')) acct.value = 'debit';
+      } else { impRows = interpret(parseCSV(String(rd.result))); impLedger = null; }
+      syncBal(); showPreview();
+    };
     rd.onerror = () => { $('#i-msg').textContent = 'That file couldn’t be read. Try downloading it again.'; };
     rd.readAsText(f);
   });
@@ -3845,7 +3980,7 @@ function showPreview(){
   let ticked = 0;
   const rows = impRows.map((r,i) => {
     const key = txKey(r.date, r.amt, r.desc);
-    const dup = state.tx.some(t => t.key === key || (t.method === method && Math.abs(t.amount - r.amt) < 0.005 && near(t.date, r.date)));
+    const dup = state.tx.some(t => (r.fitid && t.fitid === r.fitid) || t.key === key || (t.method === method && Math.abs(t.amount - r.amt) < 0.005 && near(t.date, r.date)));
     const pay = r.amt < 0 || /payment|paiement|thank you|e-?transfer|transfer|payroll|deposit|direct dep/i.test(r.desc);
     const on = !dup && !pay; if (on) ticked++;
     const cat = guessCat(r.desc);
@@ -3920,6 +4055,9 @@ document.addEventListener('click', e => {
   if (a === 'guest-on') enterGuest();
   if (a === 'guest-off') exitGuest();
   if (t.dataset.pay) payDebt(t.dataset.pay);
+  if (t.dataset.bankfix) bankFix(t.dataset.bankfix);
+  if (t.dataset.bankpay){ const p = (state.bankPays || []).find(x => x.msgId === t.dataset.bankpay); if (p) payDebt(p.debtId, p.amt, p.date); }
+  if (t.dataset.bankpayOk){ const p = (state.bankPays || []).find(x => x.msgId === t.dataset.bankpayOk); if (p){ p.ok = true; save(); render(); } }
   if (t.dataset.transfer) transfer(t.dataset.transfer);
   if (t.dataset.editDebt) editDebt(t.dataset.editDebt);
   if ((t.dataset.dsort && t.dataset.dsort !== debtSort) || (t.dataset.dby && t.dataset.dby !== debtBy)){

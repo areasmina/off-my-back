@@ -3,7 +3,7 @@
 // It also shows the daily check-in notifications. The page leaves a ready-made digest in the 'omb-data' cache
 // (the worker can't read localStorage). With push on, an empty push from the push worker wakes it on time;
 // the push carries no data, and nothing about your money is sent anywhere.
-const CACHE = 'offmyback-v10';
+const CACHE = 'offmyback-v11';
 const DATA = 'omb-data';
 const SHELL = ['./', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/bricolage-latin.woff2', 'fonts/bricolage-latin-ext.woff2'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
