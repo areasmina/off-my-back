@@ -1331,6 +1331,7 @@ function renderOverview(){
 
   /* 2. Anything that needs you now */
   if (/^Added/.test(syncNote)) h += `<div class="panel move"><p>${esc(syncNote)}</p><div class="btns"><button class="btn" data-tab="spend">See purchases</button></div></div>`;
+  h += backupNudge();
   if (pending.length) h += `<div class="panel move"><h3>${pending.length} new purchase${pending.length === 1 ? '' : 's'} from your phone</h3><div class="btns"><button class="btn primary" data-act="review">Review and add</button></div></div>`;
   const dups = spotChecks().dups;
   if (dups.length) h += `<div class="panel move"><h3>${dups.length === 1 ? 'Possible double charge' : dups.length + ' possible double charges'}</h3><p class="small">${dupLine(dups[0])}.</p><div class="btns"><button class="btn primary" data-tab="spend">Check it</button><button class="btn" data-act="spot-ok" data-k="${esc(dups[0].k)}">It’s fine</button></div></div>`;
@@ -1843,7 +1844,7 @@ function editPaycheque(pid){
 /* ---------- settings ----------
    Saved in state.settings, so they follow you to every synced device and into backups.
    Notifications are switched on per device (each browser asks its own permission), so that one lives in localStorage. */
-const SET_DEFAULT = () => ({report:{am:true, amAt:'08:00', pm:true, pmAt:'21:00', days:'daily', hide:false, show:{spend:true, debt:true, bills:true, cheq:true}}, lowCheq:100, theme:'auto', motion:'auto'});
+const SET_DEFAULT = () => ({report:{am:true, amAt:'08:00', pm:true, pmAt:'21:00', wk:true, wkAt:'18:00', days:'daily', hide:false, show:{spend:true, debt:true, bills:true, cheq:true}}, lowCheq:100, theme:'auto', motion:'auto'});
 function cfg(){
   const d = SET_DEFAULT(), s = (state && state.settings) || {}, sr = s.report || {};
   const report = Object.assign({}, d.report, sr, {show: Object.assign({}, d.report.show, sr.show || {})});
@@ -1872,14 +1873,16 @@ function applyLook(){
    2. a notification, shown by this page while it's open or in a background tab, and by the service worker
       through Periodic Background Sync where the browser supports it (Chrome/Edge on Android and desktop, installed app),
    3. a repeating calendar event (.ics) with an alarm, which is the only exact, works-when-closed option on iPhone. */
-const SLOT_NAME = {am:'Morning check-in', pm:'Evening check-in'};
+const SLOT_NAME = {am:'Morning check-in', pm:'Evening check-in', wk:'Sunday recap'};
 const hm = s => { const m = /^(\d\d):(\d\d)$/.exec(s || ''); return m && +m[1] < 24 && +m[2] < 60 ? [+m[1], +m[2]] : null; };
 const dayOk = (d, days) => { const w = d.getDay(); return days === 'weekdays' ? w > 0 && w < 6 : days === 'weekends' ? (w === 0 || w === 6) : true; };
 const addDays = (d, k) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + k);
 function slotsAround(){
   const r = cfg().report, out = [], t = today();
   for (let k = -1; k <= 1; k++){
-    const d = addDays(t, k); if (!dayOk(d, r.days)) continue;
+    const d = addDays(t, k);
+    if (d.getDay() === 0 && r.wk){ const x = hm(r.wkAt); if (x) out.push({key: isoDay(d) + '-wk', kind:'wk', iso: isoDay(d), at: new Date(d.getFullYear(), d.getMonth(), d.getDate(), x[0], x[1]).getTime()}); }
+    if (!dayOk(d, r.days)) continue;
     ['am','pm'].forEach(kind => { const x = r[kind] && hm(r[kind + 'At']); if (!x) return; out.push({key: isoDay(d) + '-' + kind, kind, iso: isoDay(d), at: new Date(d.getFullYear(), d.getMonth(), d.getDate(), x[0], x[1]).getTime()}); });
   }
   return out.sort((a,b) => a.at - b.at);
@@ -1913,7 +1916,30 @@ function spendFor(iso, ahead, a, tp, word){
     text: over ? `${fmt.format(-per)} over ${word}’s allowance.` : `${fmt.format(per)} to spend ${word}${!ahead ? `, ${fmt0.format(Math.max(0, a.weekLeft))} left this week` : sameMonth ? '' : ', a new month'}.`};
 }
 /* The check-in itself: a headline for the notification title and a few labelled lines. Plain text throughout. */
+/* Sunday recap: the last 7 days of everyday spending against the weekly target, what went to debt, and the week ahead. */
+function weekReport(){
+  const t0 = today(), from = isoDay(addDays(t0, -6)), to = isoDay(t0), pFrom = isoDay(addDays(t0, -13)), pTo = isoDay(addDays(t0, -7));
+  const every = new Set(state.bills.filter(isEverydayBudget).map(b => b.id)), target = sum(state.bills.filter(isEverydayBudget), b => n(b.amount)) * 12 / 52;
+  const buys = (a, b) => state.tx.filter(t => t.date >= a && t.date <= b && t.src !== 'bill' && (every.has(t.cat) || t.cat === 'other'));
+  const wk = buys(from, to), spent = Math.round(sum(wk, t => n(t.amount)) * 100) / 100, prev = Math.round(sum(buys(pFrom, pTo), t => n(t.amount)) * 100) / 100;
+  const lines = [], L = (k, mood, label, text) => lines.push({k, mood, label, text});
+  const byCat = {}; wk.forEach(t => byCat[t.cat] = (byCat[t.cat] || 0) + n(t.amount));
+  const topCat = Object.entries(byCat).sort((a,b) => b[1] - a[1])[0];
+  if (target > 0){
+    const over = spent - target;
+    L('spend', over > 0.005 ? 'bad' : 'good', 'This week', `${fmt.format(spent)} on everyday spending, ${over > 0.005 ? fmt.format(over) + ' over' : fmt.format(-over) + ' under'} your ${fmt0.format(target)} weekly target.${prev ? ` Last week: ${fmt.format(prev)}.` : ''}${topCat && topCat[1] > 0 ? ` Most went to ${catLabel(topCat[0])} (${fmt0.format(topCat[1])}).` : ''}`);
+  } else L('spend', 'info', 'This week', `${fmt.format(spent)} spent.${prev ? ` Last week: ${fmt.format(prev)}.` : ''}`);
+  const paid = Math.round(sum(state.log.filter(l => l.date >= from && l.date <= to && n(l.amount) > 0 && /^Paid /.test(l.text || '')), l => n(l.amount)) * 100) / 100;
+  const charged = Math.round(sum(state.tx.filter(t => t.date >= from && t.date <= to && (d => d && !d.payInFull && !d.inBudget)(debtOf(t))), t => n(t.amount)) * 100) / 100;
+  if (state.debts.length) L('debt', paid >= charged ? 'good' : 'warn', 'Debt', `You paid ${fmt.format(paid)} toward debt${charged > 0.005 ? ` and put ${fmt.format(charged)} of new charges on cards you carry a balance on` : ' and added no new card debt'}.`);
+  const ahead = upcomingEvents(7).filter(e => e.date > to), out = ahead.filter(e => e.amt < 0), inn = ahead.filter(e => e.amt > 0);
+  L('bills', 'info', 'Week ahead', out.length || inn.length ? [out.length ? `${out.length} bill${out.length === 1 ? '' : 's'} due, ${fmt.format(-sum(out, e => e.amt))} in all` : 'No bills due', inn.length ? `payday ${weekdayLabel(inn[0].date)} (+${fmt.format(inn[0].amt)})` : ''].filter(Boolean).join(', ') + '.' : 'Nothing scheduled.');
+  const bd = backupAge(); if (bd == null || bd > 30) L('backup', 'warn', 'Backup', bd == null ? 'You haven’t exported a backup yet. Settings → Export data saves one file with everything.' : `Last backup was ${bd} days ago. Export a fresh one from Settings.`);
+  const headline = `${fmt0.format(spent)} spent this week`;
+  return {kind:'wk', title: `Sunday recap: ${headline}${paid ? ', ' + fmt0.format(paid) + ' to debt' : ''}`, headline, lines, status: homeStatus(), body: lines.slice(0, 3).map(l => l.text).join('\n')};
+}
 function buildReport(kind, ahead){
+  if (kind === 'wk') return weekReport();
   const show = cfg().report.show, st = homeStatus(), a = allowance(), tp = tripAllowance();
   /* ahead = 1 is tomorrow morning's check-in worked out tonight, for the service worker: it's read tomorrow, so it says "today". */
   const t0 = today(), dIso = isoDay(addDays(t0, ahead || 0)), tIso = isoDay(t0), viewIso = kind === 'am' ? dIso : tIso;
@@ -1976,6 +2002,7 @@ function checkinCard(){
   const r = buildReport(s.kind, 0);
   return `<div class="panel checkin"><button class="ci-main" data-act="checkin-open" data-kind="${s.kind}"><span class="ci-ic" aria-hidden="true">${s.kind === 'am'
     ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>'
+    : s.kind === 'wk' ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="16" rx="3"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4M7.5 14h3M7.5 17h6"/></svg>'
     : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>'}</span>
     <span class="ci-t"><strong>${SLOT_NAME[s.kind]}</strong><span class="small muted">${esc(r.headline || r.status.verdict)}. Tap to see it.</span></span></button>
     <button class="ci-x" data-act="checkin-dismiss" data-key="${s.key}" aria-label="Dismiss the ${SLOT_NAME[s.kind].toLowerCase()}">×</button></div>`;
@@ -2073,7 +2100,15 @@ function icsCheckins(){
       'SUMMARY:' + icsText(`Off My Back: ${SLOT_NAME[kind].toLowerCase()}`), 'URL:' + url, 'DESCRIPTION:' + icsText(`How am I doing? Open ${url}`),
       'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsText(SLOT_NAME[kind]), 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
   });
-  if (lines.length === 4){ toast('Turn on a morning or evening check-in first'); return; }
+  const wx = r.wk && hm(r.wkAt);
+  if (wx){
+    let d = today(); while (d.getDay() !== 0) d = addDays(d, 1);
+    const p2 = v => String(v).padStart(2, '0');
+    lines.push('BEGIN:VEVENT', 'UID:omb-checkin-wk@offmyback', 'DTSTAMP:' + stamp, `DTSTART:${icsDate(isoDay(d))}T${p2(wx[0])}${p2(wx[1])}00`, 'DURATION:PT5M', 'RRULE:FREQ=WEEKLY;BYDAY=SU',
+      'SUMMARY:' + icsText('Off My Back: Sunday recap'), 'URL:' + url, 'DESCRIPTION:' + icsText(`Your week in money. Open ${url}`),
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + icsText('Sunday recap'), 'TRIGGER:PT0M', 'END:VALARM', 'END:VEVENT');
+  }
+  if (lines.length === 4){ toast('Turn on a check-in first'); return; }
   lines.push('END:VCALENDAR');
   offerFile('off-my-back-check-ins.ics', lines.join('\r\n'));
 }
@@ -2100,6 +2135,7 @@ function renderSettings(){
     <p class="small muted" style="margin:0 0 4px">A quick look at how you’re doing: what you can spend, bills coming up, chequing and your debt.</p>
     ${timeRow('am', 'Morning', 'What you can spend today and what’s due')}
     ${timeRow('pm', 'Evening', 'How today went and what’s tomorrow')}
+    ${timeRow('wk', 'Sunday recap', 'Your week: spending against the target, debt paid, the week ahead')}
     ${row('How often', '', `<select data-set="report.days" aria-label="How often">${[['daily','Every day'],['weekdays','Weekdays'],['weekends','Weekends']].map(([v, l]) => `<option value="${v}" ${r.days === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
     <div class="btns"><button class="btn small primary" data-act="checkin-open">Show my check-in now</button></div>
     <p class="hint">${nx ? `Next: ${SLOT_NAME[nx.kind].toLowerCase()}, ${relDay(nx.iso, isoDay(today())).toLowerCase()} at ${new Date(nx.at).toLocaleTimeString('en-CA', {hour:'numeric', minute:'2-digit'})}` : 'Both check-ins are off.'}</p></div>`;
@@ -2127,6 +2163,13 @@ function renderSettings(){
     ${bms.length ? bms.map(b => row(esc(b.desc) + ' · ' + fmt.format(n(b.amount)), esc(catLabel(b.cat)) + ' · ' + esc(methodLabel(b.method)), `<button class="btn small" data-act="bm-del" data-bid="${esc(b.id)}" aria-label="Remove ${esc(b.desc)}">Remove</button>`)).join('')
       : '<p class="small">None yet. Tick “Save as a bookmark” when you log a purchase.</p>'}</div>`;
 
+  const rk = Object.keys(state.rules || {}).sort();
+  h += `<h2>Auto-categorise</h2><div class="panel" style="margin-top:0">
+    <p class="small muted" style="margin:0 0 4px">When you pick a category for a place, the app remembers it for next time. Change or remove what it learned here.</p>
+    ${rk.length ? fold('set-rules', 'What the app learned', `${rk.length} place${rk.length === 1 ? '' : 's'}`, `<input type="search" id="rule-q" placeholder="Find a place" aria-label="Find a place" autocomplete="off" style="margin:4px 0 6px">
+      <div id="rule-list">${rk.map(k => `<div class="set" data-rname="${esc(k.toLowerCase())}"><span><span>${esc(k)}</span></span><span class="ctl"><select data-rule="${esc(k)}" aria-label="Category for ${esc(k)}">${categories().map(c => `<option value="${c.v}" ${c.v === state.rules[k] ? 'selected' : ''}>${esc(c.l)}</option>`).join('')}</select><button class="btn small" data-act="rule-del" data-rk="${esc(k)}" aria-label="Remove the rule for ${esc(k)}">×</button></span></div>`).join('')}</div>`, 'inline') : '<p class="small">Nothing learned yet.</p>'}
+    <div class="btns"><button class="btn small" data-act="rule-add">+ Add a rule</button></div></div>`;
+
   h += `<h2>Look and feel</h2><div class="panel" style="margin-top:0">
     ${row('Theme', '', seg('theme', c.theme, [['auto','Auto'],['light','Light'],['dark','Dark']], 'Theme'))}
     ${row('Motion', 'Less turns off the animations', seg('motion', c.motion, [['auto','Normal'],['reduce','Less']], 'Motion'))}
@@ -2137,6 +2180,23 @@ function renderSettings(){
   h += `<p class="small muted" style="margin-top:22px">Off My Back runs in your browser and keeps your data on this device. It only leaves when you turn on sync or export a file.</p>`;
   el.innerHTML = h;
 }
+function addRule(){
+  openDialog('Add a rule', `<label for="r-n">When a purchase starts with</label><input id="r-n" name="name" required placeholder="Tim Hortons" autocomplete="off">
+    <p class="hint">The app looks at the first two words of the name, so “TIM HORTONS #123” matches.</p>
+    <label for="r-c">Put it in</label><select id="r-c" name="cat">${categories().map(c => `<option value="${c.v}">${esc(c.l)}</option>`).join('')}</select>`, 'Add rule', fd => {
+    const k = normKey(fd.get('name')); if (!k) return;
+    state.rules[k] = fd.get('cat');
+  });
+}
+document.addEventListener('input', e => {
+  if (e.target.id !== 'rule-q') return;
+  const q = e.target.value.trim().toLowerCase();
+  document.querySelectorAll('#rule-list [data-rname]').forEach(r => { r.style.display = q && !r.dataset.rname.includes(q) ? 'none' : ''; });
+});
+document.addEventListener('change', e => {
+  const k = e.target.dataset && e.target.dataset.rule; if (k == null) return;
+  state.rules[k] = e.target.value; save(); toast('Saved');
+});
 function afterSettings(){ applyLook(); scheduleCheckins(); }
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-set-toggle],[data-set-pick]'); if (!t) return;
@@ -2176,13 +2236,21 @@ function exportCSV(){
   offerFile('off-my-back-spending-' + isoDay(today()) + '.csv', rows.concat(sum2).map(r => r.map(csvCell).join(',')).join('\n'));
 }
 /* Folded "Your data" row next to sync, so export is easy to find. */
+/* Days since the last exported backup file, or null if there's never been one. */
+const backupAge = () => state.lastBackup ? daysBetween(state.lastBackup, isoDay(today())) : null;
+function backupNudge(){
+  if (GUEST || IN_CLAUDE || !(state.debts.length || state.tx.length)) return '';
+  const a = backupAge(); if (a != null && a <= 30) return '';
+  const snooze = LSX.get('omb-backup-later', ''); if (snooze && snooze > isoDay(today())) return '';
+  return `<div class="panel warn row"><div><h3>Time to save a backup</h3><p class="small muted">${a == null ? 'Your data lives only in this browser and the sync service. A backup file keeps a copy you control.' : `Your last backup was ${a} days ago.`}</p></div><span class="btns" style="margin:0;flex-wrap:nowrap"><button class="btn small primary" data-act="backup">Back up</button><button class="btn small" data-act="backup-later">Later</button></span></div>`;
+}
 function dataPanel(){
   return fold('b-data', 'Export your data', 'Backup file',
     `<p class="small">Export data saves everything in the tracker as one file (debts, purchases, bills, chequing, history). Keep it as a backup, restore it later, or compare it with your bank statements.</p>
     <div class="btns"><button class="btn small primary" data-act="backup">Export data</button><button class="btn small" data-act="export-csv">Spreadsheet</button><button class="btn small" data-act="restore">Restore backup</button></div>
-    ${backupNote ? `<p class="hint">${esc(backupNote)}</p>` : '<p class="hint">Exporting doesn’t change anything in the tracker.</p>'}`);
+    ${backupNote ? `<p class="hint">${esc(backupNote)}</p>` : `<p class="hint">${state.lastBackup ? `Last backup ${dayLabel(state.lastBackup)}${backupAge() ? ` (${backupAge()} day${backupAge() === 1 ? '' : 's'} ago)` : ' (today)'}. ` : 'No backup yet. '}Exporting doesn’t change anything in the tracker.</p>`}`);
 }
-function exportBackup(){ offerFile('off-my-back-backup-' + isoDay(today()) + '.json', JSON.stringify(state, null, 1)); }
+function exportBackup(){ if (!GUEST){ state.lastBackup = isoDay(today()); save(); } offerFile('off-my-back-backup-' + isoDay(today()) + '.json', JSON.stringify(state, null, 1)); }
 function restoreBackup(){
   if (GUEST){ toast('Not in guest mode'); return; }
   openDialog('Restore a backup', `<p class="small">Choose a backup file you saved from this tracker. It replaces everything here with the backup.</p><label for="rb-f">Backup file</label><input id="rb-f" type="file" accept=".json,application/json"><p class="hint" id="rb-m"></p>`, 'Restore', () => {
@@ -2741,13 +2809,15 @@ function spotChecks(){
     if (last - prev >= Math.max(1, prev * 0.05) && last <= prev * 1.6 && lastM >= since(60).slice(0,7)){ const key = 'up:' + k + ':' + lastM; if (!ok.has(key)) ups.push({k:key, name, from:prev, to:last}); return; }
     if (ms.length >= 3 && !known.has(k) && !items.some(t => t.src === 'bill') && Math.abs(last - mid) <= Math.max(1, mid * 0.15)){ const key = 'sub:' + k; if (!ok.has(key)) subs.push({k:key, name, amt:last, months:ms.length}); }
   });
-  return {dups, subs, ups, count: dups.length + subs.length + ups.length};
+  const bills = state.bills.filter(b => b.alert && n(b.alert.amount) > 0);
+  return {dups, subs, ups, bills, count: dups.length + subs.length + ups.length + bills.length};
 }
 const dupLine = d => `${esc(d.a.desc)} charged ${fmt.format(n(d.a.amount))} ${d.times === 2 ? 'twice' : d.times + ' times'}, ${d.a.date === d.b.date ? 'on ' + dayLabel(d.a.date) : dayLabel(d.a.date) + ' and ' + dayLabel(d.b.date)}`;
 function spotRows(sc){
   const btn = (k, label) => `<button class="btn small" style="white-space:nowrap" data-act="spot-ok" data-k="${esc(k)}">${label}</button>`;
   return `<ul class="rows">
     ${sc.dups.map(d => `<li><span>${dupLine(d)}<br><span class="small muted">Same place, same amount. Check your statement.</span></span><span class="btns" style="margin:0;flex-wrap:nowrap"><button class="btn small" style="white-space:nowrap" data-tx="${esc(d.b.id)}">Open</button>${btn(d.k, 'It’s fine')}</span></li>`).join('')}
+    ${(sc.bills || []).map(b => `<li><span>${esc(b.name)} bill is higher than usual<br><span class="small muted">${fmt.format(n(b.alert.amount))}, usually about ${fmt.format(n(b.alert.usual))} (+${fmt.format(n(b.alert.amount) - n(b.alert.usual))}). Worth checking the bill.</span></span><button class="btn small" style="white-space:nowrap" data-act="bill-ok" data-bid="${esc(b.id)}">Got it</button></li>`).join('')}
     ${sc.ups.map(u => `<li><span>${esc(u.name)} went up<br><span class="small muted">${fmt.format(u.from)} → ${fmt.format(u.to)} (+${fmt.format(u.to - u.from)})</span></span>${btn(u.k, 'Got it')}</li>`).join('')}
     ${sc.subs.map(s => `<li><span>${esc(s.name)}, every month<br><span class="small muted">${s.months} months in a row, about ${fmt.format(s.amt)}. A subscription you still use?</span></span>${btn(s.k, 'Keep it')}</li>`).join('')}
   </ul>`;
@@ -3229,6 +3299,7 @@ async function syncBills(fromClick){
       if (GUEST || state !== st0) return;
       fresh.forEach(m => state.billSeen.push(m.id));
       if (r.amount != null && r.amount > 0){
+        billAmountCheck(bill, r.amount);
         bill.amount = r.amount;
         if (r.due && (!bill.lastAuto || r.due > bill.lastAuto)) bill.dueDate = r.due;
         bill.fromEmail = true;
@@ -3242,6 +3313,16 @@ async function syncBills(fromClick){
     if (fromClick) billNote = gmailError(e && e.code) || ((e && e.code === 'server_not_connected') ? 'Add Gmail in claude.ai Settings → Connectors, then try again.' : 'Couldn’t check bill emails this time. Try again in a minute.');
   }
   render();
+}
+
+/* Bill amount alerts: keep the last 6 amounts from bill emails, and flag a bill that comes in 15% (and $3) above its usual. */
+function billAmountCheck(bill, amt){
+  const hist = Array.isArray(bill.history) ? bill.history : (n(bill.amount) > 0 ? [n(bill.amount)] : []);
+  if (hist.length >= 2){
+    const sorted = [...hist].sort((a,b) => a - b), usual = sorted[sorted.length >> 1];
+    if (amt > usual * 1.15 && amt - usual >= 3) bill.alert = {amount: amt, usual, date: isoDay(today())}; else delete bill.alert;
+  }
+  bill.history = [...hist, amt].slice(-6);
 }
 
 /* CSV import */
@@ -3392,6 +3473,10 @@ document.addEventListener('click', e => {
   if (a === 'pay-pick') payDebt(null);
   if (a === 'spot-ok') spotDismiss(t.dataset.k);
   if (a === 'bm-del') removeBookmark(t.dataset.bid);
+  if (a === 'backup-later'){ LSX.set('omb-backup-later', isoDay(addDays(today(), 7))); render(); toast('I’ll remind you next week'); }
+  if (a === 'rule-del'){ delete state.rules[t.dataset.rk]; save(); render(); toast('Rule removed'); }
+  if (a === 'rule-add') addRule();
+  if (a === 'bill-ok'){ const b = state.bills.find(x => x.id === t.dataset.bid); if (b){ delete b.alert; save(); render(); toast('Got it'); } }
   if (a === 'ics-bills') icsBills();
   if (a === 'ics-move') icsMove();
   if (a === 'checkin-open') openCheckin(t.dataset.kind);
