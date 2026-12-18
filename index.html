@@ -1096,6 +1096,41 @@ const dateOf = iso => new Date(iso + 'T12:00:00');
 const daysBetween = (a, b) => Math.round((dateOf(b) - dateOf(a)) / 864e5);
 const tripOf = () => { const t = state.trip; return t && !t.off && /^\d{4}-\d\d-\d\d$/.test(t.start || '') && /^\d{4}-\d\d-\d\d$/.test(t.end || '') && t.end >= t.start ? t : null; };
 const inTrip = iso => { const t = tripOf(); return !!t && iso >= t.start && iso <= t.end; };
+/* What your real money allows each day until payday. Chequing now, walked forward through every bill, card
+   minimum and paycheque up to the payday after next, keeps the lowest point. Card spending not yet paid and the
+   low-chequing cushion come off that, and the rest is split over the days until the next payday. When a bill is
+   picked under Income, "Hold a paycheque for", the paycheque before it waits for it (rent, usually), so bills due
+   before then come out of what you have now. Plain arithmetic on your own data: no AI, nothing leaves the device. */
+function cashRoom(){
+  const cq = cheqNow(), per = n(state.income.perCheque);
+  if (!cq || !per || !state.income.nextPayday) return null;
+  const t0 = today(), tIso = isoDay(t0);
+  const pays = paydayDates(state.lastPayAuto, addDays(t0, 45)).filter(d => d > tIso);
+  if (pays.length < 2) return null;
+  const next = pays[0], after = pays[1], days = daysBetween(tIso, next);
+  const horizon = daysBetween(tIso, after);
+  const hold = state.bills.find(b => b.id === state.income.holdFor && b.source !== 'card' && n(b.amount) && (b.payDay || b.dueDate));
+  const ev = upcomingEvents(horizon).filter(e => e.cheq && e.date < after).map(e => ({...e}));
+  /* the paycheque before the held bill lands, for this sum, on the bill's day */
+  let held = null;
+  if (hold) ev.filter(e => e.billId === hold.id).forEach(r => {
+    const p = ev.filter(e => e.amt > 0 && e.date <= r.date && daysBetween(e.date, r.date) < 14).pop();
+    if (p && !p.heldTo && p.date < r.date){ p.heldTo = r.date; p.payDate = p.date; p.date = r.date; held = {pay: p.payDate, bill: r.date, name: hold.name}; }
+  });
+  ev.sort((a,b) => a.date.localeCompare(b.date) || b.amt - a.amt);
+  let bal = cq.bal, low = cq.bal, lowDate = tIso;
+  ev.forEach(e => { bal += e.amt; if (bal < low - 0.004){ low = bal; lowDate = e.date; } });
+  /* pay-in-full card spending that no payment in this window already covers */
+  const cards = state.debts.filter(d => d.payInFull && n(d.balance) > 0).map(d => ({name: d.name, amt: Math.max(0, n(d.balance) - sum(ev.filter(e => e.debtId === d.id), e => -e.amt))})).filter(c => c.amt > 0.005);
+  const unpaid = sum(cards, c => c.amt), cushion = lowLine();
+  const room = low - unpaid - cushion;
+  /* today's spending is added back so the daily share is fixed for the day, then taken off again */
+  const isCash = t => t.date === tIso && t.affects !== false && (t.method === 'debit' || (debtOf(t) || {}).payInFull);
+  const spentToday = sum(state.tx.filter(isCash), t => t.amount);
+  const pace = Math.max(0, (room + spentToday) / days), left = pace - spentToday;
+  return {start: cq.bal, ev, next, after, days, low, lowDate, held, cards, unpaid, cushion, room, spentToday, pace, left,
+    end: bal, short: room < 0 ? -room : 0, nextDay: days > 1 ? Math.max(0, room) / (days - 1) : null};
+}
 function allowance(){
   const t0 = today(), tIso = isoDay(t0), Y = t0.getFullYear(), M = t0.getMonth(), D = t0.getDate();
   const pool = state.bills.filter(isEverydayBudget), ids = new Set(pool.map(b => b.id));
@@ -1108,8 +1143,13 @@ function allowance(){
   const daysLeft = homeDays.filter(d => d >= D).length, homeToday = !inTrip(tIso);
   const rawPace = daysLeft ? (budget - (spent - spentToday)) / daysLeft : 0;   // today's share, before today's spending
   const pace = Math.max(0, rawPace);                                            // once the month is used up, there's nothing left a day
-  const todayAllow = homeToday ? pace : 0, todayLeft = todayAllow - spentToday;
-  const nextDay = daysLeft > (homeToday ? 1 : 0) ? (budget - spent) / (daysLeft - (homeToday ? 1 : 0)) : null;
+  const budgetLeft = (homeToday ? pace : 0) - spentToday;
+  let nextDay = daysLeft > (homeToday ? 1 : 0) ? (budget - spent) / (daysLeft - (homeToday ? 1 : 0)) : null;
+  /* Your real money can be tighter than the budget: today is the smaller of the two, so the plan and chequing both hold. */
+  const cash = homeToday ? cashRoom() : null, byCash = !!cash && cash.left < budgetLeft;
+  const todayAllow = byCash ? cash.pace : homeToday ? pace : 0, todayLeft = byCash ? cash.left : budgetLeft;
+  const meterUsed = byCash ? cash.spentToday : spentToday;
+  if (cash && nextDay != null && cash.nextDay != null) nextDay = Math.min(nextDay, cash.nextDay);
   /* this week, Sunday to Saturday like the calendar: today's share and the days still to come, at today's pace */
   const wk = Array.from({length:7}, (_, i) => new Date(Y, M, D - t0.getDay() + i));
   const nm = new Date(Y, M + 1, 1), nmDim = new Date(Y, M + 2, 0).getDate();
@@ -1118,7 +1158,7 @@ function allowance(){
   weekLeft -= spentToday;
   const weekSpent = sum(state.tx.filter(t => ids.has(t.cat) && !inTrip(t.date) && t.date >= isoDay(wk[0]) && t.date <= isoDay(wk[6])), t => t.amount);
   const weekTarget = monthly * 12 / 52, homeGone = homeDays.filter(d => d <= D).length;
-  return {pool, ids, monthly, budget, spent, spentToday, daysLeft, rawPace, homeDays: homeDays.length, dim, pace, todayAllow, todayLeft, homeToday, nextDay,
+  return {pool, ids, monthly, budget, spent, spentToday, daysLeft, rawPace, homeDays: homeDays.length, dim, pace, todayAllow, todayLeft, homeToday, nextDay, cash, byCash, budgetLeft, meterUsed,
     weekLeft, weekSpent, weekTarget, weekEnd: isoDay(wk[6]), left: budget - spent, pct: budget ? spent / budget * 100 : 0,
     dayPct: homeDays.length ? homeGone / homeDays.length * 100 : 0, tripDays: dim - homeDays.length};
 }
@@ -1174,8 +1214,9 @@ function allowancePanel(compact){
     h += `<div class="row"><div><p class="muted small">${over ? 'Over today’s allowance by' : 'You can spend today'}</p>
         <div class="big-result num" style="color:${over ? 'var(--red)' : a.todayLeft < a.todayAllow * 0.2 ? 'var(--mustard)' : 'var(--ink)'}">${fmt.format(Math.abs(a.todayLeft))}</div></div>
         ${a.nextDay != null ? `<div class="perday"><span class="num">${fmt.format(Math.max(0, a.nextDay))}</span><span class="small muted">a day after today</span></div>` : ''}</div>
-      ${meter(a.spentToday, a.todayAllow)}
-      <p class="small muted">${fmt.format(a.spentToday)} spent of ${fmt.format(a.todayAllow)} today${a.left < 0 ? `. ${new Date().toLocaleDateString('en-CA', {month:'long'})} is ${fmt.format(-a.left)} over budget` : ''}.</p>
+      ${meter(a.meterUsed, a.todayAllow)}
+      <p class="small muted">${fmt.format(a.meterUsed)} spent of ${fmt.format(a.todayAllow)} today${a.left < 0 ? `. ${new Date().toLocaleDateString('en-CA', {month:'long'})} is ${fmt.format(-a.left)} over budget` : ''}.</p>
+      ${a.byCash ? `<p class="small ${a.cash.short ? 'msg-warn' : 'muted'}">${a.cash.short ? `Chequing needs ${fmt.format(a.cash.short)} more to cover everything until the ${dayLabel(a.cash.after)} payday, so there’s nothing spare to spend.` : `Set by your chequing until payday on ${dayLabel(a.cash.next)}, not your budget.`}</p>` : ''}
       ${compact ? '' : `<div class="stats"><div><span class="k">Left this week</span><span class="v num ${a.weekLeft < 0 ? 'bad' : ''}">${fmtSigned(a.weekLeft)}</span></div>
         <div><span class="k">Weekly target</span><span class="v num">${fmt0.format(a.weekTarget)}</span></div>
         <div><span class="k">Spent this week</span><span class="v num">${fmt0.format(a.weekSpent)}</span></div></div>`}`;
@@ -1184,22 +1225,43 @@ function allowancePanel(compact){
   if (tp && tp.phase === 'before') h += `<p class="small" style="margin-top:10px"><strong>${esc(tp.tr.name || 'Trip')}</strong> in ${tp.startsIn} day${tp.startsIn === 1 ? '' : 's'}: ${tp.f0.format(tp.cap)} for ${tp.days} days, about ${tp.f.format(tp.pace)} a day.</p>`;
   if (tp && tp.phase === 'after' && tp.endedAgo <= 14) h += `<p class="small" style="margin-top:10px"><strong>${esc(tp.tr.name || 'Trip')}</strong> done: ${tp.f.format(tp.spent)} of ${tp.f0.format(tp.cap)}${tp.left >= 0 ? `, ${tp.f.format(tp.left)} under` : `, ${tp.f.format(-tp.left)} over`}.</p>`;
   const tripNow = tp && tp.phase === 'during';
-  h += fold('home-allow', 'How this works', tripNow ? `${tp.f0.format(tp.cap)} trip cap` : `${fmt0.format(a.monthly)} a month`, tripNow ? `<ul class="rows eqrows">
+  h += fold('home-allow', 'How it’s worked out', tripNow ? `${tp.f0.format(tp.cap)} trip cap` : a.byCash ? `Chequing until ${dayLabel(a.cash.next)}` : `${fmt0.format(a.monthly)} a month`, tripNow ? `<ul class="rows eqrows">
       <li><span>${esc(tp.tr.name || 'Trip')} cap</span><span class="r num">${tp.f.format(tp.cap)}</span></li>
       <li><span>Spent before today</span><span class="r num">− ${tp.f.format(tp.spent - tp.spentToday)}</span></li>
       <li><span>Split over ${tp.daysLeft} day${tp.daysLeft === 1 ? '' : 's'} left</span><span class="r num">${tp.f.format(tp.pace)} a day</span></li>
       <li><span>Spent today</span><span class="r num">− ${tp.f.format(tp.spentToday)}</span></li>
       <li class="eqtot"><span>${tp.todayLeft < 0 ? 'Over today' : 'Left today'}</span><span class="r num">${tp.f.format(Math.abs(tp.todayLeft))}</span></li></ul>
     <p class="small muted">Everything you log from ${dayLabel(tp.tr.start)} to ${dayLabel(tp.tr.end)} in your everyday budgets or Other counts here, converted at ${fmt.format(tp.rate)} per ${esc(tp.cur)}. Bills don’t.</p>
-    <div class="btns">${tripEdit}</div>` : `<ul class="rows eqrows">
+    <div class="btns">${tripEdit}</div>` : `${a.byCash ? cashSteps(a) : ''}${a.cash ? `<p class="small muted" style="margin:${a.byCash ? '10px' : '0'} 0 4px">Your everyday budget</p>` : ''}<ul class="rows eqrows">
       <li><span>Everyday budgets this month${a.tripDays ? ` (${a.homeDays} of ${a.dim} days home)` : ''}</span><span class="r num">${fmt.format(a.budget)}</span></li>
       <li><span>Spent before today</span><span class="r num">− ${fmt.format(a.spent - a.spentToday)}</span></li>
-      <li><span>Split over ${a.daysLeft} day${a.daysLeft === 1 ? '' : 's'} left</span><span class="r num">${fmt.format(a.todayAllow)} a day</span></li>
+      <li><span>Split over ${a.daysLeft} day${a.daysLeft === 1 ? '' : 's'} left</span><span class="r num">${fmt.format(a.homeToday ? a.pace : 0)} a day</span></li>
       <li><span>Spent today</span><span class="r num">− ${fmt.format(a.spentToday)}</span></li>
-      <li class="eqtot"><span>${a.todayLeft < 0 ? 'Over today' : 'Left today'}</span><span class="r num">${fmt.format(Math.abs(a.todayLeft))}</span></li></ul>
-    <p class="small muted">Counts ${a.pool.map(b => esc(b.name)).join(', ')}. Bills like your phone and subscriptions aren’t in it. A week runs Sunday to Saturday; the weekly target is your monthly budget × 12 ÷ 52.${tp ? ` Trip days use the trip cap instead, at ${fmt.format(tp.rate)} per ${esc(tp.cur)}.` : ''}</p>
+      <li class="eqtot"><span>${a.budgetLeft < 0 ? 'Budget: over today' : 'Budget: left today'}</span><span class="r num">${fmt.format(Math.abs(a.budgetLeft))}</span></li></ul>${a.cash && !a.byCash ? `<div style="margin-top:10px">${cashSteps(a)}</div>` : ''}
+    <p class="small muted">${a.cash ? `Today shows the smaller of the two, so you stay inside your budget and chequing covers everything until payday. ` : `Add your chequing balance and next payday to check this against your real money too. `}Counts ${a.pool.map(b => esc(b.name)).join(', ')}. Bills like your phone and subscriptions aren’t in it. A week runs Sunday to Saturday; the weekly target is your monthly budget × 12 ÷ 52.${tp ? ` Trip days use the trip cap instead, at ${fmt.format(tp.rate)} per ${esc(tp.cur)}.` : ''}</p>
     <div class="btns">${tripEdit}</div>`, 'inline');
   return h;
+}
+/* Chequing, one step at a time, for the "How it's worked out" fold. */
+function cashSteps(a){
+  const c = a.cash, li = (l, v, cls) => `<li${cls ? ` class="${cls}"` : ''}><span>${l}</span><span class="r num">${v}</span></li>`;
+  const m = v => '− ' + fmt.format(Math.abs(v)), p = v => '+ ' + fmt.format(v), plural = (k, w) => k + ' ' + w + (k === 1 ? '' : 's');
+  const before = c.ev.filter(e => e.date < c.next && !e.heldTo && e.amt < 0), pay = c.ev.filter(e => e.amt > 0), rest = c.ev.filter(e => e.date >= c.next && e.amt < 0);
+  const names = list => list.slice(0, 4).map(e => esc(e.label)).join(', ') + (list.length > 4 ? ` and ${list.length - 4} more` : '');
+  let h = `<p class="small muted" style="margin:0 0 4px">Your chequing, until the ${dayLabel(c.after)} payday</p><ul class="rows eqrows">${li('Chequing now', fmt.format(c.start))}`;
+  if (before.length) h += li(`Due before ${dayLabel(c.next)}: ${plural(before.length, 'payment')}<br><span class="small muted">${names(before)}</span>`, m(sum(before, e => e.amt)));
+  pay.forEach(e => { h += li(e.heldTo ? `Paycheque ${dayLabel(e.payDate)}, held for ${esc(c.held.name)} on ${dayLabel(e.heldTo)}` : `Paycheque ${dayLabel(e.date)}`, p(e.amt)); });
+  if (rest.length) h += li(`Then due by ${dayLabel(isoDay(addDays(dateOf(c.after), -1)))}: ${plural(rest.length, 'payment')}<br><span class="small muted">${names(rest)}</span>`, m(sum(rest, e => e.amt)));
+  const last = isoDay(addDays(dateOf(c.after), -1));
+  h += li(`Chequing on ${dayLabel(last)}`, fmtSigned(c.end), 'eqtot');
+  if (c.low < c.end - 0.004) h += li(`It dips lowest ${c.lowDate > isoDay(today()) ? 'on ' + dayLabel(c.lowDate) : 'today'}, so that’s what counts`, fmtSigned(c.low));
+  c.cards.forEach(k => { h += li(`${esc(k.name)} spending not paid yet`, m(k.amt)); });
+  if (c.cushion) h += li('Cushion you keep in chequing', m(c.cushion));
+  h += li(c.room < 0 ? 'Short until payday' : 'Free to spend', fmtSigned(c.room), 'eqtot');
+  h += li(`Split over ${plural(c.days, 'day')} to ${dayLabel(c.next)}`, `${fmt.format(c.pace)} a day`);
+  if (c.spentToday > 0.005) h += li('Spent today from chequing or a pay-in-full card', m(c.spentToday));
+  h += li(c.left < 0 ? 'Chequing: over today' : 'Chequing: left today', fmt.format(Math.abs(c.left)), 'eqtot');
+  return h + `</ul><p class="small muted">Change the cushion in Settings, and which paycheque waits for rent in Budget → Income.</p>`;
 }
 function tripEdit(){
   const tr = state.trip || {name:'', start:'', end:'', cap:'', cur:'EUR', rate:1.6};
@@ -1574,6 +1636,8 @@ function renderBudget(){
     `<div class="grid2">
     <div><label for="perCheque">Each paycheque</label><input id="perCheque" type="number" inputmode="decimal" step="0.01" value="${n(state.income.perCheque) || ''}"></div>
     <div><label for="payday">Next payday</label><input id="payday" type="date" value="${esc(state.income.nextPayday)}"></div></div>
+    <label for="holdFor">Hold a paycheque for</label><select id="holdFor"><option value="">Nothing</option>${state.bills.filter(b => b.source !== 'card' && n(b.amount) && (b.payDay || b.dueDate)).map(b => `<option value="${esc(b.id)}" ${b.id === state.income.holdFor ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>
+    <p class="hint">The paycheque before this bill is kept for it, usually rent. Today’s number then pays the bills due before it from what you have now.</p>
     <p class="hint">${state.income.nextPayday ? (next12.length ? `3-paycheque months in the next year: ${next12.map(mLabel).join(', ')}.` : 'No 3-paycheque months in the next year.') : 'Add your next payday to spot the months with a third paycheque.'}</p>`);
   h += moneyFolds(true);
   if ((state.recurring || []).length) h += fold('b-subs', 'Automatic subscriptions', fmt.format(sum(state.recurring, r => n(r.amount))) + ' a month',
@@ -1590,6 +1654,7 @@ function renderBudget(){
   el.innerHTML = h;
   $('#perCheque').addEventListener('change', e => { state.income.perCheque = n(e.target.value); save(); render(); });
   $('#payday').addEventListener('change', e => { state.income.nextPayday = e.target.value; save(); render(); });
+  $('#holdFor').addEventListener('change', e => { if (e.target.value) state.income.holdFor = e.target.value; else delete state.income.holdFor; save(); render(); });
 }
 
 /* One card, several balances: the combined total up top, a labelled bar of the parts,
@@ -1682,7 +1747,7 @@ function upcomingEvents(days){
   const monthly = (day, fn) => { for (let k = 0; k < 3; k++){ const m = addMonths(t, k); const dim = new Date(m.getFullYear(), m.getMonth() + 1, 0).getDate(); const dd = new Date(m.getFullYear(), m.getMonth(), Math.min(day, dim)); const iso = isoDay(dd); if (iso > tIso && dd <= end) fn(iso); } };
   state.bills.forEach(b => {
     if (!n(b.amount)) return;
-    const add = iso => ev.push({date:iso, label:b.name, amt:-n(b.amount), cheq:b.source !== 'card', note: b.source === 'card' ? 'on card' : 'auto'});
+    const add = iso => ev.push({date:iso, label:b.name, amt:-n(b.amount), cheq:b.source !== 'card', note: b.source === 'card' ? 'on card' : 'auto', billId:b.id});
     if (b.payDay) monthly(b.payDay, iso => { if (!b.lastAuto || iso > b.lastAuto) add(iso); });
     else if (b.dueDate && b.dueDate > tIso && new Date(b.dueDate + 'T12:00:00') <= end && b.lastAuto !== b.dueDate) add(b.dueDate);
   });
@@ -1691,7 +1756,7 @@ function upcomingEvents(days){
     if (!d.payDay || n(d.balance) <= 0) return;
     const amt = d.autoFull ? n(d.balance) : Math.min(n(d.minPay), n(d.balance));
     if (!amt) return;
-    monthly(d.payDay, iso => { if (!d.lastAuto || iso > d.lastAuto) ev.push({date:iso, label:d.name + (d.autoFull ? '' : (d.inBudget || (!n(d.apr) && !d.promoEnd)) ? ' payment' : ' minimum'), amt:-amt, cheq:true, note: d.autopay === false ? 'pay manually' : 'auto'}); });
+    monthly(d.payDay, iso => { if (!d.lastAuto || iso > d.lastAuto) ev.push({date:iso, label:d.name + (d.autoFull ? '' : (d.inBudget || (!n(d.apr) && !d.promoEnd)) ? ' payment' : ' minimum'), amt:-amt, cheq:true, note: d.autopay === false ? 'pay manually' : 'auto', debtId:d.id}); });
   });
   return ev.sort((a,b) => a.date.localeCompare(b.date) || b.amt - a.amt);
 }
