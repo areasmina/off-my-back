@@ -2154,6 +2154,10 @@ function renderSettings(){
     ${sw('report.show.cheq', r.show.cheq, 'Chequing forecast', 'Warns before it runs low')}
     ${sw('report.show.debt', r.show.debt, 'Debt standing', 'What you owe and the change since you started')}</div>`;
 
+  h += `<h2>Budget month</h2><div class="panel" style="margin-top:0">
+    ${row('Month starts on day', mStart() === 1 ? 'The 1st: calendar months' : `Spending runs from the ${mStart()}th to the ${mStart() - 1}${['th','st','nd','rd'][(mStart() - 1) % 10 > 3 || [11,12,13].includes(mStart() - 1) ? 0 : (mStart() - 1) % 10]} of the next month`, `<input type="number" inputmode="numeric" min="1" max="28" step="1" data-set="monthStart" value="${mStart()}" aria-label="Budget month starts on day">`)}
+    <p class="hint">Set it to the day you’re paid to line your budgets up with your pay. It changes the Spending screen: budgets, roll-over, the calendar and search. Home’s daily number and Monthly reports still use calendar months.</p></div>`;
+
   h += `<h2>Alerts</h2><div class="panel" style="margin-top:0">
     ${row('Low chequing warning', 'Warn me when chequing could drop below this in the next 30 days', `<input type="number" inputmode="decimal" min="0" step="10" data-set="lowCheq" value="${n(c.lowCheq)}" aria-label="Low chequing warning amount">`)}</div>`;
 
@@ -2209,6 +2213,7 @@ document.addEventListener('change', e => {
   const v = e.target.value;
   if (/At$/.test(path)){ if (!hm(v)) return; setCfg(path, v); }
   else if (path === 'lowCheq') setCfg(path, Math.max(0, Math.round(n(v))));
+  else if (path === 'monthStart'){ const d = Math.round(n(v)); setCfg(path, d >= 2 && d <= 28 ? d : 1); spendMonth = null; }
   else if (path === 'report.days') setCfg(path, ['daily','weekdays','weekends'].includes(v) ? v : 'daily');
   else return;
   save(); afterSettings(); render(); toast('Saved');
@@ -2683,19 +2688,42 @@ function billForm(b){
   <label for="b-src">Paid from</label><select id="b-src" name="source"><option value="chequing" ${b.source !== 'card' ? 'selected' : ''}>Chequing</option><option value="card" ${b.source === 'card' ? 'selected' : ''}>Credit card (paid in full)</option></select>
   <label class="check"><input type="checkbox" name="daily" ${b.fixed || b.fromEmail || b.payDay ? '' : 'checked'}> Everyday spending: count it in what I can spend each day</label>
   <p class="hint">For card budgets like groceries or fun. Leave it off for bills on a card, like your phone or subscriptions.</p>
+  <label class="check"><input type="checkbox" name="rollover" ${b.rollover ? 'checked' : ''}> Roll over: add what’s left this month to next month (or take off what I went over)</label>
+  <p class="hint">Good for groceries or fun money. Only last month carries, never more than the budget itself.</p>
   <label for="b-pd">Automatic payment day of the month</label><input id="b-pd" name="payDay" type="number" inputmode="numeric" min="1" max="31" value="${b.payDay ?? ''}">
   <p class="hint">For pre-authorized payments. On that day the tracker ticks it off and takes it out of chequing. Leave blank if you pay it yourself.</p>`;
 }
+/* Turning roll-over on starts from the budget month you're in, so earlier months aren't counted. */
+const rollOf = (fd, b) => fd.get('rollover') ? {rollover: true, rollFrom: b.rollover ? b.rollFrom : periodKey(isoDay(today()))} : {rollover: false, rollFrom: null};
 const billPayDay = fd => n(fd.get('payDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('payDay')))) : null;
 const billFixed = fd => fd.get('source') === 'card' && !fd.get('daily');
-function addBill(){ openDialog('Add a bill', billForm(), 'Add bill', fd => state.bills.push({id:id(), name:fd.get('name').trim(), amount:n(fd.get('amount')), source:fd.get('source'), payDay:billPayDay(fd), fixed:billFixed(fd), lastAuto: billPayDay(fd) && billPayDay(fd) <= new Date().getDate() ? isoDay(today()) : null})); }
+function addBill(){ openDialog('Add a bill', billForm(), 'Add bill', fd => state.bills.push({id:id(), name:fd.get('name').trim(), amount:n(fd.get('amount')), source:fd.get('source'), payDay:billPayDay(fd), fixed:billFixed(fd), ...rollOf(fd, {}), lastAuto: billPayDay(fd) && billPayDay(fd) <= new Date().getDate() ? isoDay(today()) : null})); }
 function editBill(bid){
   const b = state.bills.find(x => x.id === bid); if (!b) return;
   onDelete = () => { state.bills = state.bills.filter(x => x.id !== bid); };
-  openDialog('Edit bill', billForm(b), 'Save changes', fd => { const pd = billPayDay(fd); if (pd && pd !== b.payDay && !b.lastAuto && pd <= new Date().getDate()) b.lastAuto = isoDay(today()); Object.assign(b, {name:fd.get('name').trim(), amount:n(fd.get('amount')), source:fd.get('source'), payDay:pd, fixed:billFixed(fd)}); }, '<button class="btn danger" value="delete" formnovalidate style="margin-right:auto">Delete</button>');
+  openDialog('Edit bill', billForm(b), 'Save changes', fd => { const pd = billPayDay(fd); if (pd && pd !== b.payDay && !b.lastAuto && pd <= new Date().getDate()) b.lastAuto = isoDay(today()); Object.assign(b, {name:fd.get('name').trim(), amount:n(fd.get('amount')), source:fd.get('source'), payDay:pd, fixed:billFixed(fd)}, rollOf(fd, b)); }, '<button class="btn danger" value="delete" formnovalidate style="margin-right:auto">Delete</button>');
 }
 
 /* ---------- spending ---------- */
+/* Budget month: by default the calendar month. With a start day (Settings, 2 to 28, e.g. the day you're paid) the Spending
+   screen's month runs from that day to the day before it next month. A period is named by the month it starts in. */
+const mStart = () => { const v = Math.round(n(cfg().monthStart)); return v >= 2 && v <= 28 ? v : 1; };
+function periodKey(iso){ const S = mStart(); return S === 1 || Number(iso.slice(8, 10)) >= S ? iso.slice(0, 7) : ym(addMonths(ymToDate(iso.slice(0, 7)), -1)); }
+function periodRange(key){ const S = mStart(), a = ymToDate(key); return {from: isoDay(new Date(a.getFullYear(), a.getMonth(), S)), to: isoDay(new Date(a.getFullYear(), a.getMonth() + 1, S - 1))}; }
+function periodLabel(key){
+  if (mStart() === 1) return ymToDate(key).toLocaleDateString('en-CA', {month:'long', year:'numeric'});
+  const r = periodRange(key); return `${dayLabel(r.from)} – ${dayLabel(r.to)}, ${r.to.slice(0, 4)}`;
+}
+const prevPeriod = key => ym(addMonths(ymToDate(key), -1));
+/* Carry-over: a budget with "roll over" gets last budget month's leftover added (or its overspending taken off).
+   Only one month carries, and never more than the budget itself either way, so one bad month can't snowball. */
+function carryFor(b, key){
+  if (!b.rollover || !n(b.amount)) return 0;
+  const pk = prevPeriod(key); if (b.rollFrom && pk < b.rollFrom) return 0;
+  const spent = sum(state.tx.filter(t => t.cat === b.id && periodKey(t.date) === pk), t => n(t.amount));
+  const left = Math.round((n(b.amount) - spent) * 100) / 100;
+  return Math.max(-n(b.amount), Math.min(n(b.amount), left));
+}
 let lastMethod = 'debit', spendMonth = null, spendQuery = '', impRows = [];
 function methods(){ return [{v:'cash',l:'Cash'},{v:'debit',l:debitLabel()}, ...state.debts.filter(d => !d.inBudget).map(d => ({v:'debt:'+d.id, l:d.name}))]; }
 function methodLabel(v){ const m = methods().find(x => x.v === v); return m ? m.l : 'Removed card'; }
@@ -2826,16 +2854,17 @@ function spotDismiss(k){ state.dismissed = [...new Set([...(state.dismissed || [
 
 function renderSpend(){
   const el = $('#tab-spend');
-  const months = [...new Set([ym(new Date()), ...state.tx.map(t => t.date.slice(0,7))])].sort().reverse();
+  const nowKey = periodKey(isoDay(today()));
+  const months = [...new Set([nowKey, ...state.tx.map(t => periodKey(t.date))])].sort().reverse();
   if (!spendMonth || !months.includes(spendMonth)) spendMonth = months[0];
-  const list = state.tx.filter(t => t.date.slice(0,7) === spendMonth).sort((a,b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
+  const list = state.tx.filter(t => periodKey(t.date) === spendMonth).sort((a,b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
   const total = list.filter(t => t.amount > 0).reduce((s,t) => s + t.amount, 0);
   const byCat = {}; list.forEach(t => byCat[t.cat] = (byCat[t.cat] || 0) + t.amount);
   const shown = categories().filter(c => byCat[c.v] || state.bills.some(b => b.id === c.v && b.source === 'card'));
   const debtSpend = list.filter(t => { const d = debtOf(t); return d && !d.payInFull && !d.inBudget; });
-  const isNow = spendMonth === ym(new Date());
+  const isNow = spendMonth === nowKey;
   const mi = months.indexOf(spendMonth);
-  const monthName = ymToDate(spendMonth).toLocaleDateString('en-CA', {month:'long', year:'numeric'});
+  const monthName = periodLabel(spendMonth);
 
   // month switcher
   let h = `<div class="mswitch"><button class="icon" data-spm="${months[mi + 1] || ''}" ${months[mi + 1] ? '' : 'disabled'} aria-label="Previous month">‹</button><span>${monthName}</span><button class="icon" data-spm="${months[mi - 1] || ''}" ${mi > 0 ? '' : 'disabled'} aria-label="Next month">›</button></div>`;
@@ -2853,7 +2882,7 @@ function renderSpend(){
     ${isNow && (st.plan || tripOf()) ? `<div class="leftline">${(() => { const a = allowance(), tp = tripAllowance(), trip = tp && tp.phase === 'during';
       const tl = trip ? tp.todayLeft : a.todayLeft, tf = v => trip ? (v < 0 ? '−' : '') + tp.f.format(Math.abs(v)) : fmtSigned(v);
       return `<div class="row"><span><strong class="num ${tl < 0 ? 'bad' : ''}">${tf(tl)}</strong> <span class="muted small">left today${trip ? ' in ' + esc(tp.tr.name || 'your trip') : ''}</span></span><span class="small muted">${trip ? `${tf(tp.left)} left of the trip` : `${fmtSigned(a.weekLeft)} left this week`}</span></div>`; })()}
-      ${st.plan ? `<div class="meter ${st.pct >= 100 ? 'over' : st.pct >= 80 ? 'warn' : ''}"><i style="width:${Math.min(100, st.pct)}%"></i><b class="today" style="left:${st.dayPct}%" title="Today"></b></div>
+      ${st.plan && mStart() === 1 ? `<div class="meter ${st.pct >= 100 ? 'over' : st.pct >= 80 ? 'warn' : ''}"><i style="width:${Math.min(100, st.pct)}%"></i><b class="today" style="left:${st.dayPct}%" title="Today"></b></div>
       <p class="small muted">${fmt.format(st.spent)} of ${fmt.format(st.plan)} this month · ${fmtSigned(st.plan - st.spent)} left · <span class="todaykey"></span> today</p>` : ''}</div>` : ''}
     <div class="btns three"><button class="btn primary" data-act="add-tx">+ Log</button><button class="btn" data-act="sync">Sync phone</button><button class="btn" data-act="import">Import</button></div>
     ${syncNote ? `<p class="hint">${esc(syncNote)}</p>` : ''}</div>`;
@@ -2869,7 +2898,11 @@ function renderSpend(){
   if (sc.count) h += `<h2>Worth a look</h2><div class="panel">${spotRows(sc)}<p class="small muted" style="margin-top:8px">Spotted from your own purchases. Tap “It’s fine” and it won’t show again.</p></div>`;
 
   // budgets
-  const row = c => { const b = state.bills.find(x => x.id === c.v); return catRow(c.l, byCat[c.v] || 0, b ? n(b.amount) : 0); };
+  const row = c => {
+    const b = state.bills.find(x => x.id === c.v); if (!b) return catRow(c.l, byCat[c.v] || 0, 0);
+    const cy = carryFor(b, spendMonth), pl = periodLabel(prevPeriod(spendMonth)).replace(/ \d{4}$/, '');
+    return catRow(c.l, byCat[c.v] || 0, Math.max(0, n(b.amount) + cy)) + (Math.abs(cy) > 0.005 ? `<p class="small muted" style="margin:-6px 0 10px">${cy > 0 ? `Includes ${fmt.format(cy)} left over from ${esc(pl)}` : `${fmt.format(-cy)} over in ${esc(pl)}, taken off this month`} (budget ${fmt0.format(n(b.amount))}).</p>` : '');
+  };
   const used = shown.filter(c => Math.abs(byCat[c.v] || 0) > 0.005).sort((a,b) => (byCat[b.v] || 0) - (byCat[a.v] || 0)), idle = shown.filter(c => !used.includes(c));
   h += `<h2>Budgets</h2><div class="panel">${used.length ? used.map(row).join('') : '<p class="muted">Nothing logged yet.</p>'}
     ${idle.length ? fold('spend-idle', 'No spending yet', `${idle.length} budget${idle.length === 1 ? '' : 's'}`, idle.map(row).join(''), 'inline') : ''}</div>`;
@@ -2886,15 +2919,15 @@ function renderSpend(){
 /* Spending calendar for one month. Only purchases count toward a day (refunds are shown in the day's list). */
 let spCalDay = null, spCalList = [], spCalColor = null;
 function spendCalendar(month, list, colorOf){
-  const first = ymToDate(month), dim = new Date(first.getFullYear(), first.getMonth() + 1, 0).getDate(), tIso = isoDay(today());
+  const pr = periodRange(month), first = dateOf(pr.from), dim = daysBetween(pr.from, pr.to) + 1, tIso = isoDay(today());
   const byDay = {}; list.forEach(t => { if (n(t.amount) > 0) byDay[t.date] = (byDay[t.date] || 0) + n(t.amount); });
   const max = Math.max(0, ...Object.values(byDay)), days = Object.keys(byDay).length;
   spCalList = list; spCalColor = colorOf;
-  if (!spCalDay || spCalDay.slice(0,7) !== month) spCalDay = (tIso.slice(0,7) === month ? tIso : null) || Object.keys(byDay).sort().pop() || month + '-01';
+  if (!spCalDay || periodKey(spCalDay) !== month) spCalDay = (periodKey(tIso) === month ? tIso : null) || Object.keys(byDay).sort().pop() || pr.from;
   let g = ['S','M','T','W','T','F','S'].map(d => `<span class="dow" aria-hidden="true">${d}</span>`).join('') + '<span class="pad"></span>'.repeat(first.getDay());
-  for (let d = 1; d <= dim; d++){
-    const iso = month + '-' + String(d).padStart(2,'0'), v = byDay[iso] || 0, heat = max ? v / max : 0, fut = iso > tIso;
-    g += `<button type="button" data-spday="${iso}" class="${iso === tIso ? 'today' : ''}${heat > 0.55 ? ' hot' : ''}${iso === spCalDay ? ' sel' : ''}${fut ? ' future' : ''}" style="--h:${heat.toFixed(2)}" ${fut ? 'disabled' : ''} aria-label="${weekdayLabel(iso)}: ${v ? fmt.format(v) + ' spent' : 'nothing spent'}"><span class="dn">${d}</span><span class="da">${v ? (v >= 1000 ? '$' + (v / 1000).toFixed(1) + 'k' : '$' + Math.round(v)) : ''}</span></button>`;
+  for (let k = 0; k < dim; k++){
+    const day = new Date(first.getFullYear(), first.getMonth(), first.getDate() + k), d = day.getDate(), iso = isoDay(day), v = byDay[iso] || 0, heat = max ? v / max : 0, fut = iso > tIso;
+    g += `<button type="button" data-spday="${iso}" class="${iso === tIso ? 'today' : ''}${heat > 0.55 ? ' hot' : ''}${iso === spCalDay ? ' sel' : ''}${fut ? ' future' : ''}" style="--h:${heat.toFixed(2)}" ${fut ? 'disabled' : ''} aria-label="${weekdayLabel(iso)}: ${v ? fmt.format(v) + ' spent' : 'nothing spent'}"><span class="dn">${k === 0 || d === 1 ? day.toLocaleDateString('en-CA', {month:'short'}) + ' ' : ''}${d}</span><span class="da">${v ? (v >= 1000 ? '$' + (v / 1000).toFixed(1) + 'k' : '$' + Math.round(v)) : ''}</span></button>`;
   }
   const top = Object.entries(byDay).sort((a,b) => b[1] - a[1])[0];
   const wk = [0,0,0,0,0,0,0]; Object.entries(byDay).forEach(([iso, v]) => wk[new Date(iso + 'T12:00:00').getDay()] += v);
@@ -2902,7 +2935,7 @@ function spendCalendar(month, list, colorOf){
   const sumLine = top ? `Most on ${dayLabel(top[0])} · ${fmt0.format(top[1])}` : 'No purchases yet';
   const body = `<div class="spcal">${g}</div>
     <div class="heatkey"><span>Less</span><i aria-hidden="true"></i><span>More spent that day</span></div>
-    ${days > 2 ? `<p class="small muted" style="margin:4px 0 0">You spent on ${days} of ${Math.min(dim, tIso.slice(0,7) === month ? Number(tIso.slice(8)) : dim)} days. ${wkName} cost the most this month (${fmt0.format(wk[wkTop])}).</p>` : ''}
+    ${days > 2 ? `<p class="small muted" style="margin:4px 0 0">You spent on ${days} of ${periodKey(tIso) === month ? daysBetween(pr.from, tIso) + 1 : dim} days. ${wkName} cost the most this month (${fmt0.format(wk[wkTop])}).</p>` : ''}
     <div id="spcaldetail" style="margin-top:8px">${spDayDetail(spCalDay)}</div>`;
   return fold('spend-cal', 'Calendar', sumLine, body, 'inline');
 }
@@ -2930,9 +2963,9 @@ function txSearch(q){
   const hay = t => [t.desc, catLabel(t.cat), methodLabel(t.method), n(t.amount).toFixed(2), '$' + n(t.amount).toFixed(2)].join(' ').toLowerCase();
   const hits = state.tx.filter(t => { const h = hay(t); return words.every(w => h.includes(w.replace(/^\$/, ''))); })
     .sort((a,b) => b.date.localeCompare(a.date) || (b.ts || 0) - (a.ts || 0));
-  const m = ym(new Date()), y = m.slice(0,4), tot = f => Math.round(sum(hits.filter(f), t => n(t.amount)) * 100) / 100;
+  const m = periodKey(isoDay(today())), y = String(today().getFullYear()), tot = f => Math.round(sum(hits.filter(f), t => n(t.amount)) * 100) / 100;
   const from = isoDay(new Date(today().getFullYear() - 1, today().getMonth(), today().getDate() + 1));
-  return {hits, month: tot(t => t.date.slice(0,7) === m), year: tot(t => t.date.slice(0,4) === y), all: tot(t => t.date >= from)};
+  return {hits, month: tot(t => periodKey(t.date) === m), year: tot(t => t.date.slice(0,4) === y), all: tot(t => t.date >= from)};
 }
 function txResults(list, colorOf){
   const r = txSearch(spendQuery);
