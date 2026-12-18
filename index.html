@@ -1641,8 +1641,9 @@ function cardCycle(ms, t0){
   const cycle = Math.round(sum(charges, x => n(x.amount)) * 100) / 100;
   const paidIn = (a, b) => Math.round(sum(state.log.filter(l => l.date > a && l.date <= b && n(l.amount) > 0 && isPay(l)), l => n(l.amount)) * 100) / 100;
   const paid = paidIn(Li, ti);
-  const bal = sum(ms, d => n(d.balance));
-  const stmt = Math.max(0, Math.round((bal - cycle + paid) * 100) / 100), left = Math.max(0, Math.round((bal - cycle) * 100) / 100);
+  // charges imported with "don't add to the balance" (affects:false) aren't in the balance, so they aren't taken back out of it
+  const inBal = Math.round(sum(charges.filter(x => x.affects !== false), x => n(x.amount)) * 100) / 100, bal = sum(ms, d => n(d.balance));
+  const stmt = Math.max(0, Math.round((bal - inBal + paid) * 100) / 100), left = Math.max(0, Math.round((bal - inBal) * 100) / 100);
   const full = ms.every(d => d.payInFull), minDue = sum(ms.filter(d => !d.payInFull), d => n(d.minPay));
   const minLeft = Math.max(0, Math.round((Math.min(minDue, stmt) - paid) * 100) / 100);
   // the bill from the statement before: if its due date has passed and its minimum still isn't covered, keep flagging it
