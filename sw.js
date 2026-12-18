@@ -1,8 +1,9 @@
 // Off My Back service worker: lets the app install and open offline. Pages are always fetched fresh from the
 // network so the installed app gets updates right away; the saved copy is only used when there's no connection.
 // It also shows the daily check-in notifications. The page leaves a ready-made digest in the 'omb-data' cache
-// (the worker can't read localStorage); nothing is fetched from or sent to any server for this.
-const CACHE = 'offmyback-v9';
+// (the worker can't read localStorage). With push on, an empty push from the push worker wakes it on time;
+// the push carries no data, and nothing about your money is sent anywhere.
+const CACHE = 'offmyback-v10';
 const DATA = 'omb-data';
 const SHELL = ['./', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/bricolage-latin.woff2', 'fonts/bricolage-latin-ext.woff2'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
@@ -37,6 +38,26 @@ async function checkIn() {
   await writeJSON('omb-shown.json', { keys: [...keys, due.key].slice(-30) });
 }
 self.addEventListener('periodicsync', e => { if (e.tag === 'omb-checkin') e.waitUntil(checkIn()); });
+
+/* Real push: the Off My Back push worker sends an EMPTY message at each check-in time (it never has your numbers).
+   Browsers require a notification for every push, so one is always shown: the due check-in from the digest when it's
+   fresh, otherwise a plain "ready" nudge. If this check-in was already shown (by the page or periodic sync), the same
+   notification is replaced quietly instead of ringing twice. */
+async function onPush() {
+  const d = await readJSON('omb-digest.json'), now = Date.now();
+  const plain = { title: 'Your check-in is ready', body: 'Open Off My Back to see where you stand today.' };
+  const base = { tag: 'omb-checkin', icon: 'icons/icon-192.png', badge: 'icons/icon-192.png' };
+  const due = d && !d.off && Array.isArray(d.slots) ? d.slots.filter(s => s.at <= now + 5 * 6e4 && now - s.at < 8 * 36e5).pop() : null;
+  if (!due) return self.registration.showNotification(plain.title, Object.assign(base, { body: plain.body, data: { url: (d && d.url) || './#checkin' } }));
+  const shown = (await readJSON('omb-shown.json')) || {}, keys = Array.isArray(shown.keys) ? shown.keys : [];
+  const seen = keys.includes(due.key) || (Array.isArray(d.acked) && d.acked.includes(due.key));
+  const stale = !d.generated || now - d.generated > 36 * 36e5;
+  await self.registration.showNotification(stale ? plain.title : due.title, Object.assign(base, {
+    body: stale ? plain.body : due.body, renotify: !seen, silent: seen, data: { url: d.url || './#checkin', key: due.key }
+  }));
+  if (!seen) await writeJSON('omb-shown.json', { keys: [...keys, due.key].slice(-30) });
+}
+self.addEventListener('push', e => e.waitUntil(onPush()));
 self.addEventListener('notificationclick', e => {
   e.notification.close();
   const url = new URL((e.notification.data && e.notification.data.url) || './#checkin', self.registration.scope).href;

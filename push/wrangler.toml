@@ -1,0 +1,19 @@
+# Off My Back push worker. See README.md in this folder for the one-time setup.
+name = "omb-push"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+ALLOWED_ORIGIN = "https://areasmina.github.io"
+VAPID_SUBJECT = "https://areasmina.github.io/off-my-back/"
+# Paste the public key that keys.mjs prints here (it's public: browsers need it to subscribe).
+VAPID_PUBLIC = ""
+
+# Create it with: npx wrangler kv namespace create SUBS   and paste the id it prints.
+[[kv_namespaces]]
+binding = "SUBS"
+id = ""

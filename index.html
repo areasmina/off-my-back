@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-title" content="Off My Back">
 <title>Off My Back</title>
 <!-- Where this page may load from and send to: itself, the sync service, and Google Apps Script for the optional Gmail sync. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://card-hunt.areasmina.workers.dev https://script.google.com https://script.googleusercontent.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://card-hunt.areasmina.workers.dev https://omb-push.areasmina.workers.dev https://script.google.com https://script.googleusercontent.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <link rel="preload" href="fonts/bricolage-latin.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 :root{
@@ -114,11 +114,23 @@ section[hidden]{display:none}
 .deadline{display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
 .deadline:first-child{border-top:0}
 .deadline .mo{font-size:.8rem;color:var(--muted)}
+.promo-alert .row{align-items:flex-start;justify-content:flex-start;gap:14px}.promo-alert h3{margin:0 0 2px}
+.promo-alert .pd{display:flex;flex-direction:column;align-items:center;min-width:44px}.promo-alert .pd .days{font-family:"Bricolage Grotesque",sans-serif;font-weight:700;font-size:1.7rem;line-height:1}
 .tag{display:inline-block;font-size:.78rem;font-weight:600;padding:1px 8px;border-radius:99px;background:var(--line);color:var(--ink);vertical-align:middle}
 .tag.pine{background:var(--pine-soft);color:var(--pine)}
 .tag.plum{background:var(--plum-soft);color:var(--plum)}
 .tag.mustard{background:var(--mustard-soft);color:var(--mustard)}
 .tag.slate{background:var(--slate-soft);color:var(--slate)}
+.gbars{margin:12px 0 4px;display:grid;grid-template-columns:auto 1fr auto;gap:8px 10px;align-items:center}
+.gbars .gl{font-size:.86rem;color:var(--muted);white-space:nowrap}.gbars .gm{font-size:.86rem;font-weight:600;white-space:nowrap;text-align:right}
+.gbars .gt{position:relative;height:12px;border-radius:99px;background:var(--line)}
+.gbars .gt i{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:var(--pine);transform-origin:left;animation:barIn .7s cubic-bezier(.2,.8,.2,1) both}
+.gbars .gt i.late{background:var(--mustard)}
+.gbars .gt b{position:absolute;top:-4px;bottom:-4px;width:0;border-left:2px dashed var(--ink);opacity:.55}
+.gkey{display:flex;gap:14px;flex-wrap:wrap;font-size:.8rem;color:var(--muted);margin-top:6px}.gkey span{display:inline-flex;align-items:center;gap:6px}
+.gkey i{display:inline-block;width:12px;height:8px;border-radius:99px;background:var(--pine)}.gkey i.late{background:var(--mustard)}.gkey i.goal{width:0;height:12px;border-radius:0;border-left:2px dashed var(--ink);opacity:.55;background:none}
+@keyframes barIn{from{transform:scaleX(0)}}
+.calm .gbars .gt i{animation:none}
 
 /* Buttons & forms */
 button{font:inherit;cursor:pointer}
@@ -973,7 +985,36 @@ function paydaysIn(d){
   while (t < end) { if (t >= start - 36e5) c++; t += step; }
   return c;
 }
-const promoActive = (d,date) => !!d.promoEnd && date < ymToDate(d.promoEnd);
+/* When a 0% offer ends. promoEnd is its month, which drives the month-by-month plan. promoDay is the exact day from the
+   statement (the last day at 0%), when it's been added. Without a day the offer counts as ending on the 1st of its month,
+   so a warning comes early rather than late. */
+function promoEndDay(d){
+  if (!d || !/^\d{4}-\d{2}$/.test(d.promoEnd || '')) return null;
+  const s = ymToDate(d.promoEnd), day = Math.round(n(d.promoDay));
+  if (day >= 1) return new Date(s.getFullYear(), s.getMonth(), Math.min(day, new Date(s.getFullYear(), s.getMonth() + 1, 0).getDate()));
+  return s;
+}
+/* The first day that's charged interest. */
+function promoStop(d){ const e = promoEndDay(d); if (!e) return null; return n(d.promoDay) >= 1 ? new Date(e.getFullYear(), e.getMonth(), e.getDate() + 1) : e; }
+const promoActive = (d,date) => { const s = promoStop(d); return !!s && date < s; };
+const promoLabel = d => { const e = promoEndDay(d); return !e ? '' : n(d.promoDay) >= 1 ? e.toLocaleDateString('en-CA', {month:'short', day:'numeric', year:'numeric'}) : mLabel(e); };
+/* 0% offers ending in the next 60 days with money still on them. Warns at 60, 30 and 7 days; each step can be dismissed once. */
+const PROMO_WARN = 60;
+function promoAlerts(){
+  const t0 = today();
+  return state.debts.filter(d => d.promoEnd && n(d.balance) > 0.005 && promoActive(d, t0)).map(d => {
+    const stop = promoStop(d), days = Math.round(((n(d.promoDay) >= 1 ? promoEndDay(d) : stop) - t0) / 864e5);
+    if (days > PROMO_WARN) return null;
+    const pays = Math.max(1, Math.ceil(days / 30.44)), stage = days <= 7 ? 7 : days <= 30 ? 30 : 60;
+    return {d, days, stop, need: n(d.balance) / pays, pays, stage, exact: n(d.promoDay) >= 1, key: [d.id, d.promoEnd, n(d.promoDay) || '', stage].join('|')};
+  }).filter(Boolean).sort((a, b) => a.days - b.days);
+}
+const promoAcked = a => (state.promoAck || []).includes(a.key);
+function promoText(a){
+  const d = a.d, when = a.days <= 0 ? 'today' : a.days === 1 ? 'tomorrow' : `in ${a.days} days`;
+  return `${d.name}: 0% ends ${when}${a.exact ? ` (${promoLabel(d)})` : ''} with ${fmt.format(n(d.balance))} left. After that it’s ${postRate(d)}%.`
+    + (a.days > 1 ? ` Paying about ${fmt0.format(Math.ceil(a.need))} a month${a.pays === 1 ? ' now' : ''} clears it in time.` : '');
+}
 function postRate(d){ return (d.postApr === '' || d.postApr == null) ? n(state.assumedPostApr) : n(d.postApr); }
 function rateAt(d,date){ if (d.promoEnd) return promoActive(d,date) ? n(d.apr) : postRate(d); return n(d.apr); }
 function group(d,date){ if (d.inBudget) return 2; if (promoActive(d,date)) return 1; return 0; }
@@ -1026,6 +1067,52 @@ function simulate(extra){
   const nonLoan = ds.filter(d => !d.inBudget);
   const lastOf = list => list.length && list.every(d => d.paidOff) ? list.reduce((a,d) => d.paidOff > a ? d.paidOff : a, list[0].paidOff) : null;
   return {months, debts:ds, totalInterest, shortfall, done, cardsFree:lastOf(nonLoan), allFree:lastOf(ds)};
+}
+
+/* Debt-free goal: a month you set in Plan (state.goalFree, 'YYYY-MM'). "Debt-free" means everything, loans included,
+   the same finish date Plan and Home show. Compares your plan, and the plan with $50 or $100 more a month, against it. */
+const STEPS = [50, 100];
+function goalInfo(withNeed){
+  const g = /^\d{4}-\d{2}$/.test(state.goalFree || '') ? ymToDate(state.goalFree) : null, ex = n(state.extra);
+  const at = x => simulate(ex + x).allFree;
+  const now = at(0), steps = STEPS.map(x => ({x, date: at(x)}));
+  const late = g && now ? monthsBetween(g, now) : null;
+  let need = null;
+  if (g && withNeed && !(now && now <= g)){
+    const ok = x => { const f = at(x); return !!f && f <= g; };
+    if (!ok(5000)) need = Infinity;
+    else { let lo = 0, hi = 5000; while (hi - lo > 5){ const m = (lo + hi) / 2; if (ok(m)) hi = m; else lo = m; } need = Math.ceil(hi / 5) * 5; }
+  }
+  return {goal: g, now, steps, late, need, onTrack: !!(g && now && now <= g)};
+}
+const moWord = k => k + ' month' + (k === 1 ? '' : 's');
+function goalLine(gi){
+  if (!gi.goal) return '';
+  if (!gi.now) return `At this pace you won’t be debt-free by ${mLabel(gi.goal)}.`;
+  return gi.late < 0 ? `On track: debt-free ${mLabel(gi.now)}, ${moWord(-gi.late)} before your ${mLabel(gi.goal)} goal.`
+    : gi.late === 0 ? `On track: debt-free ${mLabel(gi.now)}, right on your goal.`
+    : `Debt-free ${mLabel(gi.now)}, ${moWord(gi.late)} after your ${mLabel(gi.goal)} goal.`;
+}
+function goalPanel(){
+  const gi = goalInfo(true), ex = n(state.extra), t0 = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  const rows = [{l: ex ? `Plan (+${fmt0.format(ex)})` : 'Your plan', date: gi.now}, ...gi.steps.map(s => ({l: `+${fmt0.format(s.x)} a month`, date: s.date, x: s.x}))];
+  const ends = rows.map(r => r.date).filter(Boolean).concat(gi.goal ? [gi.goal] : []);
+  const span = Math.max(1, ...ends.map(d => monthsBetween(t0, d))) + 1, pct = d => Math.min(100, Math.max(2, monthsBetween(t0, d) / span * 100));
+  const head = !gi.goal ? `<p class="muted small">When you’ll be debt-free</p><div class="big-result">${gi.now ? mLabel(gi.now) : 'Not on this budget'}</div>`
+    : `<p class="muted small">Goal: debt-free by ${mLabel(gi.goal)}</p><div class="big-result">${!gi.now ? 'Not on this budget' : gi.onTrack ? 'On track' : moWord(gi.late) + ' late'}</div>
+      <p class="small">${esc(goalLine(gi))}${gi.need === Infinity ? ' Even $5,000 more a month wouldn’t get there, so the goal may need to move.' : gi.need ? ` About <strong>${fmt0.format(gi.need)} more a month</strong> gets you there.` : ''}</p>`;
+  const bars = `<div class="gbars" role="img" aria-label="${esc(rows.map(r => r.l + ': ' + (r.date ? mLabel(r.date) : 'not on this budget')).join('; ') + (gi.goal ? '; goal ' + mLabel(gi.goal) : ''))}">${rows.map(r => `<span class="gl">${r.l}</span><span class="gt">${r.date ? `<i class="${gi.goal && r.date > gi.goal ? 'late' : ''}" style="width:${pct(r.date)}%"></i>` : ''}${gi.goal ? `<b style="left:${pct(gi.goal)}%"></b>` : ''}</span><span class="gm">${r.date ? mLabel(r.date) : '—'}</span>`).join('')}</div>
+    <div class="gkey"><span><i></i>${gi.goal ? 'Done by the goal' : 'Today to debt-free'}</span>${gi.goal ? '<span><i class="late"></i>After the goal</span><span><i class="goal"></i>Your goal</span>' : ''}</div>`;
+  const sooner = gi.steps.map(s => s.date && gi.now ? `<li><span>${fmt0.format(s.x)} more a month</span><span class="r">${monthsBetween(s.date, gi.now) > 0 ? `<span class="tag pine">${moWord(monthsBetween(s.date, gi.now))} sooner</span>` : 'Same month'}</span></li>` : '').join('');
+  return `<h2>Debt-free goal</h2><div class="panel goalp">${head}${bars}${sooner ? `<ul class="rows" style="margin-top:8px">${sooner}</ul>` : ''}
+    <div class="btns"><button class="btn small" data-act="goal-set">${gi.goal ? 'Change goal' : 'Set a goal date'}</button></div>
+    <p class="hint">Each bar runs from this month to when the last debt is paid, on today’s plan. More a month goes to the debt first in line.</p></div>`;
+}
+function setGoal(){
+  openDialog('Debt-free goal', `<label for="g-m">I want to be debt-free by</label><input id="g-m" name="goal" type="month" value="${esc(state.goalFree || '')}" min="${ym(new Date())}">
+    <p class="hint">Plan shows whether you’re on track and how much more a month it would take. Leave it empty to remove the goal.</p>`, 'Save', fd => {
+    const v = fd.get('goal') || ''; state.goalFree = /^\d{4}-\d{2}$/.test(v) ? v : '';
+  });
 }
 
 /* ---------- render ---------- */
@@ -1211,12 +1298,12 @@ function forecastChart(fc){
 /* A month-style calendar of the next 5 weeks, with labelled dots. Tap a day to see what's on it. */
 let calEvents = [], calDay = null;
 function calendarFold(od){
-  const t0 = today(), tIso = isoDay(t0), start = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() - t0.getDay());
+  const t0 = today(), tIso = isoDay(t0), start = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() - dowOff(t0));
   calEvents = upcomingEvents(35).map(e => ({...e, kind: e.amt > 0 ? 'in' : e.cheq ? 'out' : 'card'}));
   if (od) calEvents.push({date: od.by, label: 'Move ' + fmt0.format(od.need) + ' into chequing', amt: 0, kind: 'move'});
   calEvents.sort((a,b) => a.date.localeCompare(b.date));
   if (!calDay || calDay < tIso) calDay = tIso;
-  let g = ['S','M','T','W','T','F','S'].map(d => `<span class="dow">${d}</span>`).join('');
+  let g = dowLetters().map(d => `<span class="dow">${d}</span>`).join('');
   for (let i = 0; i < 35; i++){
     const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i), iso = isoDay(d), evs = calEvents.filter(e => e.date === iso);
     g += `<button type="button" data-calday="${iso}" class="${iso === tIso ? 'today' : ''}${iso < tIso ? ' past' : ''}${iso === calDay ? ' sel' : ''}" aria-label="${weekdayLabel(iso)}${evs.length ? ', ' + evs.length + ' item' + (evs.length === 1 ? '' : 's') : ''}"><span class="dn">${d.getDate() === 1 || i === 0 ? d.toLocaleDateString('en-CA', {month:'short'}) + ' ' : ''}${d.getDate()}</span><span class="dots">${evs.slice(0, 4).map(e => `<i class="cdot ${e.kind}"></i>`).join('')}</span></button>`;
@@ -1332,8 +1419,8 @@ function allowance(){
   const todayAllow = byCash ? cash.pace : homeToday ? pace : 0, todayLeft = byCash ? cash.left : budgetLeft;
   const meterUsed = byCash ? cash.spentToday : spentToday;
   if (cash && nextDay != null && cash.nextDay != null) nextDay = Math.min(nextDay, cash.nextDay);
-  /* this week, Sunday to Saturday like the calendar: today's share and the days still to come, at today's pace */
-  const wk = Array.from({length:7}, (_, i) => new Date(Y, M, D - t0.getDay() + i));
+  /* this week (Monday to Sunday, or Sunday to Saturday if Settings says so), like the calendar: today's share and the days still to come, at today's pace */
+  const wk = Array.from({length:7}, (_, i) => new Date(Y, M, D - dowOff(t0) + i));
   const nm = new Date(Y, M + 1, 1), nmDim = new Date(Y, M + 2, 0).getDate();
   let weekLeft = 0;
   wk.forEach(d => { const iso = isoDay(d); if (iso < tIso || inTrip(iso)) return; weekLeft += d.getMonth() === M ? pace : monthly / nmDim; });
@@ -1420,7 +1507,7 @@ function allowancePanel(compact){
       <li><span>Split over ${a.daysLeft} day${a.daysLeft === 1 ? '' : 's'} left</span><span class="r num">${fmt.format(a.homeToday ? a.pace : 0)} a day</span></li>
       <li><span>Spent today</span><span class="r num">− ${fmt.format(a.spentToday)}</span></li>
       <li class="eqtot"><span>${a.budgetLeft < 0 ? 'Budget: over today' : 'Budget: left today'}</span><span class="r num">${fmt.format(Math.abs(a.budgetLeft))}</span></li></ul>${a.cash && !a.byCash ? `<div style="margin-top:10px">${cashSteps(a)}</div>` : ''}
-    <p class="small muted">${a.cash ? `Today shows the smaller of the two, so you stay inside your budget and chequing covers everything until payday. ` : `Add your chequing balance and next payday to check this against your real money too. `}Counts ${a.pool.map(b => esc(b.name)).join(', ')}. Bills like your phone and subscriptions aren’t in it. A week runs Sunday to Saturday; the weekly target is your monthly budget × 12 ÷ 52.${tp ? ` Trip days use the trip cap instead, at ${fmt.format(tp.rate)} per ${esc(tp.cur)}.` : ''}</p>
+    <p class="small muted">${a.cash ? `Today shows the smaller of the two, so you stay inside your budget and chequing covers everything until payday. ` : `Add your chequing balance and next payday to check this against your real money too. `}Counts ${a.pool.map(b => esc(b.name)).join(', ')}. Bills like your phone and subscriptions aren’t in it. A week runs ${weekSpan()}; the weekly target is your monthly budget × 12 ÷ 52.${tp ? ` Trip days use the trip cap instead, at ${fmt.format(tp.rate)} per ${esc(tp.cur)}.` : ''}</p>
     <div class="btns">${tripEdit}</div>`, 'inline');
   return h;
 }
@@ -1533,6 +1620,7 @@ function renderOverview(){
   if (/^Added/.test(syncNote)) h += `<div class="panel move"><p>${esc(syncNote)}</p><div class="btns"><button class="btn" data-tab="spend">See purchases</button></div></div>`;
   h += backupNudge();
   if (pending.length) h += `<div class="panel move"><h3>${pending.length} new purchase${pending.length === 1 ? '' : 's'} from your phone</h3><div class="btns"><button class="btn primary" data-act="review">Review and add</button></div></div>`;
+  h += promoPanel();
   const dups = spotChecks().dups;
   if (dups.length) h += `<div class="panel move"><h3>${dups.length === 1 ? 'Possible double charge' : dups.length + ' possible double charges'}</h3><p class="small">${dupLine(dups[0])}.</p><div class="btns"><button class="btn primary" data-tab="spend">Check it</button><button class="btn" data-act="spot-ok" data-k="${esc(dups[0].k)}">It’s fine</button></div></div>`;
   if (sim.shortfall) h += `<div class="panel alert"><h3>Your bills are more than your income</h3><p class="small">Some months don’t cover the minimums. Check your bills and income in Budget.</p></div>`;
@@ -1628,22 +1716,23 @@ function progressFolds(){
   const promos = debts.filter(d => d.promoEnd).sort((a,b) => a.promoEnd.localeCompare(b.promoEnd));
   if (promos.length){
     const now = today();
-    const nextEnd = promos.map(d => ymToDate(d.promoEnd)).find(e => e > now);
+    const nextEnd = promos.map(promoStop).filter(e => e > now).sort((a,b) => a - b)[0];
     h += fold('home-promo', '0% deadlines', nextEnd ? `next in ${Math.round((nextEnd - now)/864e5)} days` : 'ended', promos.map(d => {
-      const end = ymToDate(d.promoEnd);
+      const end = promoStop(d);
       const days = Math.max(0, Math.round((end - now)/864e5));
-      const mo = monthsBetween(simStart(), end);
-      const need = mo > 0 ? n(d.balance)/mo : n(d.balance);
+      const pays = Math.max(1, Math.ceil(days / 30.44));
+      const need = n(d.balance) / pays;
       const ended = end <= now;
       return `<div class="deadline"><div><div class="days num">${ended ? 'Ended' : days}</div><div class="mo">${ended ? '' : 'days left'}</div></div>
         <div><strong>${esc(d.name)}</strong>: ${fmt.format(n(d.balance))} left
-        <div class="small muted">${ended ? `Now charging ${postRate(d)}%. Look for a new 0% transfer.` : `0% ends ${mLabel(end)}. Clearing it in time takes ${fmt0.format(need)}/month.`}${(d.postApr === '' || d.postApr == null) ? ` Rate after 0% not set, so the plan assumes ${state.assumedPostApr}%.` : ''}</div></div></div>`;
+        <div class="small muted">${ended ? `Now charging ${postRate(d)}%. Look for a new 0% transfer.` : `0% ends ${promoLabel(d)}. Clearing it in time takes ${fmt0.format(need)}/month.${n(d.promoDay) >= 1 ? '' : ' Add the exact day from your statement (Debts → Edit) for a precise count.'}`}${(d.postApr === '' || d.postApr == null) ? ` Rate after 0% not set, so the plan assumes ${state.assumedPostApr}%.` : ''}</div></div></div>`;
     }).join(''));
   }
 
-  h += fold('home-finish', 'Finish lines', sim.allFree ? 'all done ' + mLabel(sim.allFree) : 'not on this budget',
+  const gi = state.goalFree ? goalInfo(false) : null;
+  h += fold('home-finish', 'Finish lines', (sim.allFree ? 'all done ' + mLabel(sim.allFree) : 'not on this budget') + (gi && gi.goal ? (gi.onTrack ? ' · on track' : ' · <span style="color:var(--mustard)">behind goal</span>') : ''),
     `<ul class="rows">${sim.debts.map(d => `<li><span>${esc(d.name)}</span><span class="r">${d.paidOff ? mLabel(d.paidOff) : 'Over 20 years'}</span></li>`).join('')}</ul>
-    <p class="small muted" style="margin-top:8px">${sim.allFree ? `Debt-free in ${mLabel(sim.allFree)} at ${fmt.format(n(state.extra))} extra a month. Change that with the slider above.` : 'At this pace the debt doesn’t clear. Find more room with the slider above or in Budget.'}</p>`);
+    <p class="small muted" style="margin-top:8px">${sim.allFree ? `Debt-free in ${mLabel(sim.allFree)} at ${fmt.format(n(state.extra))} extra a month. Change that with the slider above.` : 'At this pace the debt doesn’t clear. Find more room with the slider above or in Budget.'}${gi && gi.goal ? ' ' + esc(goalLine(gi)) : ''}</p>`);
   return h;
 }
 function moneyFolds(skipSave){
@@ -1707,6 +1796,8 @@ function renderPlan(){
     <p style="margin-top:12px">Interest you’ll pay along the way: <strong>${fmt.format(sim.totalInterest)}</strong></p>
     ${n(state.extra) > 0 && base.cardsFree ? `<p class="small" style="margin-top:4px"><span class="tag pine">${sooner} month${sooner===1?'':'s'} sooner</span> and ${fmt0.format(Math.max(0,saved))} less interest than with no extra.</p>` : ''}
   </div>`;
+
+  h += goalPanel();
 
   if (promoEvents.length){
     h += `<div class="panel warn"><h3>0% offers that run out before they’re paid</h3><ul class="rows" style="margin-top:6px">${promoEvents.map(e => {
@@ -1922,7 +2013,7 @@ function groupFold(u, maxBal, subOf){
   const names = [u.name, ...ms.map(d => d.name)];
   const pays = state.log.filter(l => l.date && n(l.amount) > 0 && /^Paid /.test(l.text) && names.some(nm => l.text.slice(5).startsWith(nm))).sort((a,b) => b.date.localeCompare(a.date));
   const soonest = ms.filter(d => d.promoEnd && promoActive(d, new Date())).sort((a,b) => a.promoEnd.localeCompare(b.promoEnd))[0];
-  const sub = `${ms.length} balances${soonest ? ` · first 0% ends ${mLabel(ymToDate(soonest.promoEnd))}` : ''}`;
+  const sub = `${ms.length} balances${soonest ? ` · first 0% ends ${promoLabel(soonest)}` : ''}`;
   const title = `<span class="sw-inline" style="background:${debtColor(u)}"></span><span>${esc(u.name)}<span class="sub">${sub}</span></span>`;
   const day = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-CA',{month:'short',day:'numeric'});
   const part = d => {
@@ -1954,7 +2045,7 @@ function renderDebts(){
   if (hd) h = debtPill(hd.shown, hd.total + hd.everyday) + h;
   h += `<div class="btns">${due ? '' : '<button class="btn primary" data-act="balance-check">Update all balances</button>'}<button class="btn" data-act="add-debt">Add a debt</button></div>
   ${state.lastCheck ? `<p class="hint">Last balance check: ${ymToDate(state.lastCheck).toLocaleDateString('en-CA',{month:'long',year:'numeric'})}</p>` : ''}<div class="folds" style="margin-top:14px">`;
-  const subOf = d => planInfo(d) ? (planInfo(d).left ? `Plan: ${planInfo(d).made} of ${planInfo(d).count} paid` : 'Plan paid off') : d.payInFull ? 'Paid in full monthly' : d.inBudget ? `${n(d.apr)}% loan, in your bills` : d.promoEnd && promoActive(d,new Date()) ? `0% until ${mLabel(ymToDate(d.promoEnd))}` : `${rateAt(d,new Date())}% interest`;
+  const subOf = d => planInfo(d) ? (planInfo(d).left ? `Plan: ${planInfo(d).made} of ${planInfo(d).count} paid` : 'Plan paid off') : d.payInFull ? 'Paid in full monthly' : d.inBudget ? `${n(d.apr)}% loan, in your bills` : d.promoEnd && promoActive(d,new Date()) ? `0% until ${promoLabel(d)}` : `${rateAt(d,new Date())}% interest`;
   h += debts.map(d => {
     if (d.members) return groupFold(d, maxBal, subOf);
     const unset = d.promoEnd && (d.postApr === '' || d.postApr == null);
@@ -2047,7 +2138,7 @@ function editPaycheque(pid){
 /* ---------- settings ----------
    Saved in state.settings, so they follow you to every synced device and into backups.
    Notifications are switched on per device (each browser asks its own permission), so that one lives in localStorage. */
-const SET_DEFAULT = () => ({report:{am:true, amAt:'08:00', pm:true, pmAt:'21:00', wk:true, wkAt:'18:00', days:'daily', hide:false, show:{spend:true, debt:true, bills:true, cheq:true}}, lowCheq:100, theme:'auto', motion:'auto'});
+const SET_DEFAULT = () => ({report:{am:true, amAt:'08:00', pm:true, pmAt:'21:00', wk:true, wkAt:'18:00', days:'daily', hide:false, show:{spend:true, debt:true, bills:true, cheq:true}}, lowCheq:100, theme:'auto', motion:'auto', weekStart:1});
 function cfg(){
   const d = SET_DEFAULT(), s = (state && state.settings) || {}, sr = s.report || {};
   const report = Object.assign({}, d.report, sr, {show: Object.assign({}, d.report.show, sr.show || {})});
@@ -2060,6 +2151,11 @@ function setCfg(path, v){
   o[ks[ks.length - 1]] = v;
   state.settings = c;
 }
+/* Weeks start on Monday unless Settings says Sunday. Used by Today's week, both calendars and their day letters. */
+const wkStart = () => cfg().weekStart === 0 ? 0 : 1;
+const dowOff = d => (d.getDay() - wkStart() + 7) % 7;
+const dowLetters = () => { const l = ['S','M','T','W','T','F','S'], k = wkStart(); return [...l.slice(k), ...l.slice(0, k)]; };
+const weekSpan = () => wkStart() ? 'Monday to Sunday' : 'Sunday to Saturday';
 const lowLine = () => { const v = n(cfg().lowCheq); return v >= 0 ? v : 100; };
 const notifyOn = () => !IN_CLAUDE && LSX.get('omb-notify', false) === true;
 function applyLook(){
@@ -2178,6 +2274,8 @@ function buildReport(kind, ahead){
       L('bills', 'info', 'Coming up', nx ? `Nothing due ${kind === 'am' ? 'today or tomorrow' : 'tomorrow'}. Next: ${nx.label} ${fmt.format(-nx.amt)} on ${dayLabel(nx.date)}.` : 'No bills in the next 30 days.');
     }
   }
+  /* 0% offers ending within 60 days: in every morning check-in, and first in the notification on the days that matter. */
+  if (kind === 'am') promoAlerts().forEach(a => { L('promo', a.days <= 30 ? 'bad' : 'warn', '0% ending', promoText(a)); lines[lines.length - 1].top = [60, 45, 30, 21, 14, 7, 3, 2, 1, 0].includes(a.days); });
   if (show.cheq && st.cq){
     const fc = st.fc, od = st.od;
     if (od) L('cheq', 'bad', 'Chequing', `Move ${fmt0.format(od.need)} in ${od.late ? 'today' : 'by ' + weekdayLabel(od.by)}: ${od.cause.label} on ${dayLabel(od.cause.date)} would overdraw it.`);
@@ -2191,13 +2289,15 @@ function buildReport(kind, ahead){
     const sim = simulate(state.extra);
     let txt = `You owe ${fmt0.format(owe)}`;
     if (down != null && Math.abs(down) >= 1 && since) txt += down > 0 ? `, ${fmt0.format(down)} less than in ${since}` : `, ${fmt0.format(-down)} more than in ${since}`;
-    txt += sim.allFree ? `. Debt-free by ${mLabel(sim.allFree)} on your plan.` : '.';
+    const gi = state.goalFree ? goalInfo(false) : null;
+    txt += gi && gi.goal ? '. ' + goalLine(gi) : sim.allFree ? `. Debt-free by ${mLabel(sim.allFree)} on your plan.` : '.';
     if (owe > 0.5) L('debt', down != null && down > 0 ? 'good' : 'warn', 'Debt', txt);
     else L('debt', 'good', 'Debt', 'No debt. Nice.');
   }
   const greet = kind === 'am' ? 'Good morning' : 'Tonight';
   const title = headline ? `${greet}: ${headline}` : `${greet}: ${st.verdict.charAt(0).toLowerCase() + st.verdict.slice(1)}`;
-  const bodyLines = [...(st.mood !== 'good' && headline ? [st.verdict + '.'] : []), ...lines.filter(l => l.k !== 'spend').map(l => l.text)].slice(0, 3);
+  const rest = lines.filter(l => l.k !== 'spend'), topL = rest.filter(l => l.top);
+  const bodyLines = [...topL.map(l => l.text), ...(st.mood !== 'good' && headline ? [st.verdict + '.'] : []), ...rest.filter(l => !l.top).map(l => l.text)].slice(0, 3);
   return {kind, title, headline, lines, status: st, body: bodyLines.join('\n')};
 }
 function checkinCard(){
@@ -2263,7 +2363,7 @@ async function notifySlot(slot){
 let ciTimer = null;
 function scheduleCheckins(){
   clearTimeout(ciTimer); if (IN_CLAUDE) return;
-  writeDigest();
+  writeDigest(); pushSync();
   const nx = nextSlot(); if (!nx) return;
   ciTimer = setTimeout(async () => { await notifySlot(nx); if (tab === 'overview' && !dlg.open) render(); scheduleCheckins(); }, Math.min(2147483000, Math.max(1000, nx.at - Date.now() + 500)));
 }
@@ -2284,10 +2384,79 @@ async function enableNotify(){
   if (p !== 'granted'){ toast(p === 'denied' ? 'Notifications are blocked in your browser settings' : 'Notifications not turned on'); render(); return; }
   LSX.set('omb-notify', true); bgSync = await periodicState(); scheduleCheckins(); render(); toast('Notifications on');
 }
-async function disableNotify(){ LSX.set('omb-notify', false); bgSync = await periodicState(); writeDigestNow(); render(); toast('Notifications off on this device'); }
+async function disableNotify(){ await disablePush(true); LSX.set('omb-notify', false); bgSync = await periodicState(); writeDigestNow(); render(); toast('Notifications off on this device'); }
 async function testNotify(){
   const kind = new Date().getHours() < 15 ? 'am' : 'pm', r = cfg().report.hide ? {title:`Your ${SLOT_NAME[kind].toLowerCase()} is ready`, body:'Tap to see how you’re doing.'} : buildReport(kind, 0);
   if (!(await showNote(r.title, r.body, 'test'))) toast('Couldn’t show a notification here. Use the calendar reminder');
+}
+/* ---------- real push ----------
+   Without a push server a closed web app can't be woken up, and iPhone never wakes it at all. The free Off My Back
+   push worker (push/ in the repo, on Cloudflare's free plan) fills that gap without seeing any of your data: at each
+   check-in time it sends this device an EMPTY push, and the service worker shows the check-in from the digest above,
+   worked out here. All the worker stores is this browser's push address, your time zone and your check-in times. */
+const PUSH_URL = 'https://omb-push.areasmina.workers.dev';
+const PS = () => LSX.get('omb-push', null);                 // {id, sig, at} on this device, while push is on
+const pushable = () => !IN_CLAUDE && !GUEST && 'PushManager' in window && 'serviceWorker' in navigator && location.protocol === 'https:';
+let pushState = PS() ? 'on' : 'off';                        // on | off | busy | unset (worker not set up yet) | err
+function pushSlots(){
+  const r = cfg().report, all = [0,1,2,3,4,5,6], days = all.filter(w => r.days === 'weekdays' ? w > 0 && w < 6 : r.days === 'weekends' ? (w === 0 || w === 6) : true), out = [];
+  ['am','pm'].forEach(k => { if (r[k] && hm(r[k + 'At']) && days.length) out.push({k, t: r[k + 'At'], d: days}); });
+  if (r.wk && hm(r.wkAt)) out.push({k:'wk', t: r.wkAt, d: [0]});
+  return out;
+}
+const pushTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch(e){ return 'UTC'; } };
+const b64uBytes = s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function pushPut(ps, sub){
+  const body = {endpoint: sub.endpoint, tz: pushTz(), slots: pushSlots()}, sig = JSON.stringify(body);
+  if (ps.sig === sig && Date.now() - (ps.at || 0) < 864e5) return true;   // unchanged and confirmed in the last day
+  const r = await fetch(PUSH_URL + '/push/' + ps.id, {method:'PUT', headers:{'Content-Type':'application/json'}, body: sig});
+  if (!r.ok) throw new Error('push ' + r.status);
+  LSX.set('omb-push', {id: ps.id, sig, at: Date.now()});
+  return true;
+}
+/* Keeps the worker's copy of this device's times up to date. Cheap: it only calls out when something changed, or once a day. */
+let pushT = null;
+function pushSync(){ clearTimeout(pushT); pushT = setTimeout(pushSyncNow, 1500); }
+async function pushSyncNow(){
+  const ps = PS(); if (!ps || !pushable() || !notifyOn()) return;
+  try {
+    const reg = await swReady(), sub = reg && await reg.pushManager.getSubscription();
+    if (!sub){ LSX.set('omb-push', null); pushState = 'off'; if (tab === 'settings') render(); return; }   // the browser dropped it
+    await pushPut(ps, sub); pushState = 'on';
+  } catch(e){ /* offline: try again next time */ }
+}
+async function enablePush(){
+  if (!pushable()) return;
+  if (!notifyOn() || Notification.permission !== 'granted'){ await enableNotify(); if (!notifyOn()) return; }
+  pushState = 'busy'; render();
+  try {
+    const kr = await fetch(PUSH_URL + '/push/key').catch(() => null), key = kr && kr.ok ? (await kr.json()).key : '';
+    if (!key){ pushState = 'unset'; render(); return; }
+    const reg = await swReady(); if (!reg) throw new Error('no worker');
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options && sub.options.applicationServerKey){ const a = new Uint8Array(sub.options.applicationServerKey), b = b64uBytes(key); if (a.length !== b.length || a.some((v, i) => v !== b[i])){ await sub.unsubscribe(); sub = null; } }
+    if (!sub) sub = await Promise.race([reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64uBytes(key)}), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 20000))]);
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
+    await pushPut({id, sig:'', at:0}, sub);
+    pushState = 'on'; writeDigestNow(); render(); toast('Push is on');
+  } catch(e){ pushState = 'err'; render(); toast('Couldn’t turn push on here'); }
+}
+async function disablePush(quiet){
+  const ps = PS(); LSX.set('omb-push', null); pushState = 'off';
+  try { if (ps) await fetch(PUSH_URL + '/push/' + ps.id, {method:'DELETE'}); } catch(e){}
+  try { const reg = await swReady(), sub = reg && await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch(e){}
+  if (!quiet){ render(); toast('Push is off on this device'); }
+}
+function pushRow(row){
+  if (!pushable()) return '';
+  const sub = pushState === 'on' ? 'On. Check-ins arrive on time even with the app closed'
+    : pushState === 'busy' ? 'Turning on…'
+    : pushState === 'unset' ? 'The free push service isn’t set up yet (see push/README.md in the repo)'
+    : pushState === 'err' ? 'Couldn’t turn on in this browser. Notifications and the calendar reminder still work'
+    : isIOS() && !isStandalone() ? 'Add Off My Back to your Home Screen first, then turn it on there'
+    : 'Wakes this device at each check-in time, even when the app is closed';
+  const ctl = pushState === 'on' ? '<button class="btn small" data-act="push-off">Turn off</button>' : pushState === 'busy' || (isIOS() && !isStandalone()) ? '' : '<button class="btn small primary" data-act="push-on">Turn on</button>';
+  return row('Push', sub, ctl);
 }
 const APP_URL = 'https://areasmina.github.io/off-my-back/';
 function icsCheckins(){
@@ -2319,10 +2488,11 @@ const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.pla
 const isStandalone = () => { try { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch(e){ return false; } };
 function notifyHowTo(){
   if (IN_CLAUDE) return 'Notifications work on the website version of Off My Back. Inside Claude you get the card on Home.';
+  if (pushState === 'on') return 'Push is on: at each check-in time the free push service wakes this device, and it shows the check-in it worked out from your data. If you haven’t opened the app for a day or so, it says your check-in is ready instead of showing old numbers.';
   if (isIOS()) return (isStandalone() ? '' : 'On iPhone, add Off My Back to your Home Screen first (Share, then Add to Home Screen), then turn notifications on from the installed app. ')
-    + 'Even then, iPhone only lets a web app notify you while it’s open, or through a paid-for push server, so for a reminder at an exact time use <strong>Add to calendar</strong>. Your calendar app rings at the time you pick and the reminder opens this page.';
+    + 'Then turn on <strong>Push</strong>: without it, iPhone only lets a web app notify you while it’s open. <strong>Add to calendar</strong> also works: your calendar app rings at the time you pick and the reminder opens this page.';
   if (bgSync === 'ok') return 'Your browser can check in in the background, even when Off My Back is closed. The exact time is up to your device (usually within a few hours), so the calendar reminder is better if you want it on the dot.';
-  return 'Notifications arrive while Off My Back is open or in a background tab. When it’s closed, your browser can’t wake it without a push server, so add the calendar reminder for an exact time. Installed on Android or desktop Chrome, it can also check in in the background.';
+  return 'Notifications arrive while Off My Back is open or in a background tab. When it’s closed, turn on Push so it arrives on time anyway, or add the calendar reminder. Installed on Android or desktop Chrome, it can also check in in the background.';
 }
 
 function renderSettings(){
@@ -2347,9 +2517,10 @@ function renderSettings(){
     ${row('On Home', 'A card at the top when a check-in is ready', '<span class="small muted">Always</span>')}
     ${row('Notifications', on ? 'On for this device' : perm === 'denied' ? 'Blocked. Allow them for this site in your browser settings' : perm === 'unsupported' ? 'This browser can’t show them' : 'Off on this device',
       IN_CLAUDE ? '' : on ? '<button class="btn small" data-act="ci-test">Test</button><button class="btn small" data-act="ci-notify-off">Turn off</button>' : perm === 'denied' || perm === 'unsupported' ? '' : '<button class="btn small primary" data-act="ci-notify">Turn on</button>')}
+    ${pushRow(row)}
     ${row('Calendar reminder', 'Rings at the exact time on any phone, even with the app closed', '<button class="btn small" data-act="ci-ics">Add to calendar</button>')}
     ${sw('report.hide', r.hide, 'Hide amounts in notifications', 'Lock screen shows “ready” instead of numbers')}
-    ${fold('set-how', 'How notifications work here', '', `<p class="small">${notifyHowTo()}</p><p class="small muted">Check-ins are worked out on this device from your own data. Nothing is sent to a server for them, and they’re free.</p>`, 'inline')}</div>`;
+    ${fold('set-how', 'How notifications work here', '', `<p class="small">${notifyHowTo()}</p><p class="small muted">Check-ins are worked out on this device from your own data, and they’re free. With push on, the push service only learns when to wake this device (your check-in times and time zone), never your numbers.</p>`, 'inline')}</div>`;
 
   h += `<h2>What’s in it</h2><div class="panel" style="margin-top:0">
     ${sw('report.show.spend', r.show.spend, 'What you can spend', 'Today’s allowance, or the trip’s')}
@@ -2360,6 +2531,9 @@ function renderSettings(){
   h += `<h2>Budget month</h2><div class="panel" style="margin-top:0">
     ${row('Month starts on day', mStart() === 1 ? 'The 1st: calendar months' : `Spending runs from the ${mStart()}th to the ${mStart() - 1}${['th','st','nd','rd'][(mStart() - 1) % 10 > 3 || [11,12,13].includes(mStart() - 1) ? 0 : (mStart() - 1) % 10]} of the next month`, `<input type="number" inputmode="numeric" min="1" max="28" step="1" data-set="monthStart" value="${mStart()}" aria-label="Budget month starts on day">`)}
     <p class="hint">Set it to the day you’re paid to line your budgets up with your pay. It changes the Spending screen: budgets, roll-over, the calendar and search. Home’s daily number and Monthly reports still use calendar months.</p></div>`;
+
+  h += `<h2>Weeks</h2><div class="panel" style="margin-top:0">
+    ${row('Week starts on', `Today’s “left this week” and the calendars run ${weekSpan()}`, seg('weekStart', String(wkStart()), [['1','Monday'],['0','Sunday']], 'Week starts on'))}</div>`;
 
   h += `<h2>Alerts</h2><div class="panel" style="margin-top:0">
     ${row('Low chequing warning', 'Warn me when chequing could drop below this in the next 30 days', `<input type="number" inputmode="decimal" min="0" step="10" data-set="lowCheq" value="${n(c.lowCheq)}" aria-label="Low chequing warning amount">`)}</div>`;
@@ -2408,7 +2582,7 @@ function afterSettings(){ applyLook(); scheduleCheckins(); }
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-set-toggle],[data-set-pick]'); if (!t) return;
   if (t.dataset.setToggle) setCfg(t.dataset.setToggle, !getCfg(t.dataset.setToggle));
-  else setCfg(t.dataset.setPick, t.dataset.v);
+  else setCfg(t.dataset.setPick, t.dataset.setPick === 'weekStart' ? (t.dataset.v === '0' ? 0 : 1) : t.dataset.v);
   save(); afterSettings(); render();
 });
 document.addEventListener('change', e => {
@@ -2446,6 +2620,16 @@ function exportCSV(){
 /* Folded "Your data" row next to sync, so export is easy to find. */
 /* Days since the last exported backup file, or null if there's never been one. */
 const backupAge = () => state.lastBackup ? daysBetween(state.lastBackup, isoDay(today())) : null;
+/* 0% offers ending soon: one panel on Home, the soonest first. */
+function promoPanel(){
+  const all = promoAlerts(), open = all.filter(a => !promoAcked(a));
+  if (!open.length) return '';
+  const a = open[0], more = open.length - 1, d = a.d, urgent = a.days <= 30;
+  return `<div class="panel ${urgent ? 'alert' : 'warn'} promo-alert"><div class="row"><div class="pd"><span class="days num">${Math.max(0, a.days)}</span><span class="small muted">day${a.days === 1 ? '' : 's'}</span></div>
+    <div><h3>${esc(d.name)}: 0% ends ${a.days <= 0 ? 'today' : a.days === 1 ? 'tomorrow' : a.exact ? promoLabel(d) : 'soon'}</h3><p class="small">${fmt.format(n(d.balance))} left, then ${postRate(d)}% interest.${a.days > 1 ? ` Paying about <strong>${fmt0.format(Math.ceil(a.need))} a month</strong>${a.pays === 1 ? ' now' : ''} clears it in time.` : ''}</p>
+    ${a.exact ? '' : `<p class="small muted">The exact day isn’t set, so this counts to ${promoLabel(d)} 1. Add it in Debts for a precise date.</p>`}${more ? `<p class="small muted">${more} more 0% offer${more === 1 ? '' : 's'} ending${open.slice(1).map(x => ` · ${esc(x.d.name)} in ${x.days} days`).join('')}.</p>` : ''}</div></div>
+    <div class="btns"><button class="btn small primary" data-act="promo-see" data-did="${esc(d.id)}">See it</button><button class="btn small" data-act="promo-ok" data-k="${esc(a.key)}">Got it</button></div></div>`;
+}
 function backupNudge(){
   if (GUEST || IN_CLAUDE || !(state.debts.length || state.tx.length)) return '';
   const a = backupAge(); if (a != null && a <= 30) return '';
@@ -2801,9 +2985,10 @@ function debtForm(d){
   <div class="grid2"><div><label for="f-bal">Balance</label><input id="f-bal" name="balance" type="number" inputmode="decimal" step="0.01" required value="${d.balance ?? ''}"></div>
   <div><label for="f-min">Monthly minimum</label><input id="f-min" name="minPay" type="number" inputmode="decimal" step="0.01" value="${d.minPay ?? ''}"></div></div>
   <div class="grid2"><div><label for="f-apr">Interest rate now (%)</label><input id="f-apr" name="apr" type="number" inputmode="decimal" step="0.01" value="${d.apr ?? ''}"></div>
-  <div><label for="f-pe">0% ends (month)</label><input id="f-pe" name="promoEnd" type="month" value="${esc(d.promoEnd)}"></div></div>
-  <label for="f-post">Rate after 0% ends (%)</label><input id="f-post" name="postApr" type="number" inputmode="decimal" step="0.01" value="${d.postApr ?? ''}">
-  <p class="hint">Only for 0% offers. It’s on your statement.</p>
+  <div><label for="f-post">Rate after 0% ends (%)</label><input id="f-post" name="postApr" type="number" inputmode="decimal" step="0.01" value="${d.postApr ?? ''}"></div></div>
+  <div class="grid2"><div><label for="f-pe">0% ends (month)</label><input id="f-pe" name="promoEnd" type="month" value="${esc(d.promoEnd)}"></div>
+  <div><label for="f-pday">Last day at 0%</label><input id="f-pday" name="promoDay" type="number" inputmode="numeric" min="1" max="31" placeholder="Day" value="${d.promoDay ?? ''}"></div></div>
+  <p class="hint">Only for 0% offers. All three are on your statement. With the exact day, Home warns you ${PROMO_WARN} days before the rate goes up.</p>
   <label class="check"><input type="checkbox" name="inBudget" ${d.inBudget ? 'checked' : ''}> The payment is already one of my bills (like a loan)</label>
   <div class="grid2"><div><label for="f-sd">Statement day</label><input id="f-sd" name="stmtDay" type="number" inputmode="numeric" min="1" max="31" value="${d.stmtDay ?? ''}"></div>
   <div><label for="f-pd">Payment due day</label><input id="f-pd" name="payDay" type="number" inputmode="numeric" min="1" max="31" value="${d.payDay ?? ''}"></div></div>
@@ -2821,7 +3006,7 @@ function debtForm(d){
 }
 function readDebt(fd, d){
   Object.assign(d, {name: fd.get('name').trim() || 'Debt', balance: n(fd.get('balance')), minPay: n(fd.get('minPay')), apr: n(fd.get('apr')),
-    promoEnd: fd.get('promoEnd') || '', postApr: fd.get('postApr') === '' ? null : n(fd.get('postApr')),
+    promoEnd: /^\d{4}-\d{2}$/.test(fd.get('promoEnd') || '') ? fd.get('promoEnd') : '', promoDay: fd.get('promoEnd') && n(fd.get('promoDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('promoDay')))) : null, postApr: fd.get('postApr') === '' ? null : n(fd.get('postApr')),
     inBudget: !!fd.get('inBudget'), payDay: (n(fd.get('payDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('payDay')))) : null), stmtDay: (n(fd.get('stmtDay')) >= 1 ? Math.min(31, Math.round(n(fd.get('stmtDay')))) : null), autopay: !!fd.get('autopay'), autoFull: !!fd.get('autoFull'), payInFull: !!fd.get('payInFull'), planCount: fd.get('plan') && n(fd.get('planCount')) >= 1 ? Math.min(120, Math.round(n(fd.get('planCount')))) : null, note: fd.get('note').trim()});
   if (n(fd.get('color')) >= 1) d.color = Math.min(DEBT_SLOTS, Math.round(n(fd.get('color'))));
   if (d.payDay && !d.lastAuto && d.payDay <= new Date().getDate()) d.lastAuto = isoDay(today());
@@ -3127,7 +3312,7 @@ function spendCalendar(month, list, colorOf){
   const max = Math.max(0, ...Object.values(byDay)), days = Object.keys(byDay).length;
   spCalList = list; spCalColor = colorOf;
   if (!spCalDay || periodKey(spCalDay) !== month) spCalDay = (periodKey(tIso) === month ? tIso : null) || Object.keys(byDay).sort().pop() || pr.from;
-  let g = ['S','M','T','W','T','F','S'].map(d => `<span class="dow" aria-hidden="true">${d}</span>`).join('') + '<span class="pad"></span>'.repeat(first.getDay());
+  let g = dowLetters().map(d => `<span class="dow" aria-hidden="true">${d}</span>`).join('') + '<span class="pad"></span>'.repeat(dowOff(first));
   for (let k = 0; k < dim; k++){
     const day = new Date(first.getFullYear(), first.getMonth(), first.getDate() + k), d = day.getDate(), iso = isoDay(day), v = byDay[iso] || 0, heat = max ? v / max : 0, fut = iso > tIso;
     g += `<button type="button" data-spday="${iso}" class="${iso === tIso ? 'today' : ''}${heat > 0.55 ? ' hot' : ''}${iso === spCalDay ? ' sel' : ''}${fut ? ' future' : ''}" style="--h:${heat.toFixed(2)}" ${fut ? 'disabled' : ''} aria-label="${weekdayLabel(iso)}: ${v ? fmt.format(v) + ' spent' : 'nothing spent'}"><span class="dn">${k === 0 || d === 1 ? day.toLocaleDateString('en-CA', {month:'short'}) + ' ' : ''}${d}</span><span class="da">${v ? (v >= 1000 ? '$' + (v / 1000).toFixed(1) + 'k' : '$' + Math.round(v)) : ''}</span></button>`;
@@ -3698,6 +3883,7 @@ document.addEventListener('click', e => {
   if (a === 'goal-use') goalMove(t.dataset.gid, -1);
   if (a === 'sv-entry') editSaveEntry(t.dataset.gid || null, t.dataset.eid);
   if (a === 'extra') extraMoney();
+  if (a === 'goal-set') setGoal();
   if (a === 'cheq-update') cheqUpdate();
   if (a === 'bill-sync') syncBills(true);
   if (a === 'pay-edit') editPaycheque(t.dataset.pid);
@@ -3708,6 +3894,12 @@ document.addEventListener('click', e => {
   if (a === 'go-budget') setTab('budget');
   if (a === 'pay-pick') payDebt(null);
   if (a === 'spot-ok') spotDismiss(t.dataset.k);
+  if (a === 'promo-see'){
+    const d = state.debts.find(x => x.id === t.dataset.did); setTab('debts');
+    const f = d && document.querySelector(`[data-fold="debt-${d.group ? 'g-' + d.group : d.id}"]`);
+    if (f){ f.open = true; f.scrollIntoView({block:'center'}); }
+  }
+  if (a === 'promo-ok'){ state.promoAck = [...(state.promoAck || []).filter(k => k !== t.dataset.k), t.dataset.k].slice(-60); save(); render(); toast(/\|7$/.test(t.dataset.k) ? 'Got it' : 'I’ll remind you closer to the date'); }
   if (a === 'bm-del') removeBookmark(t.dataset.bid);
   if (a === 'backup-later'){ LSX.set('omb-backup-later', isoDay(addDays(today(), 7))); render(); toast('I’ll remind you next week'); }
   if (a === 'rule-del'){ delete state.rules[t.dataset.rk]; save(); render(); toast('Rule removed'); }
@@ -3721,6 +3913,8 @@ document.addEventListener('click', e => {
   if (a === 'ci-notify') enableNotify();
   if (a === 'ci-notify-off') disableNotify();
   if (a === 'ci-test') testNotify();
+  if (a === 'push-on') enablePush();
+  if (a === 'push-off') disablePush();
   if (a === 'ci-ics') icsCheckins();
   if (a === 'tips-reset'){ seenTips = {}; LSX.set('omb-tips', seenTips); toast('Tips will show again'); }
   if (a === 'guest-on') enterGuest();
