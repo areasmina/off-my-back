@@ -612,7 +612,7 @@ async function init(){
     const ls = localStore();
     if (ls) { loaded = ls.load(); store = ls; }
   }
-  if (!IN_CLAUDE && SY){ try { const r = await cloudGet(SY.code); if (r && r.at > (SY.at || 0) && (!SY.dirty || r.at > (SY.editedAt || 0))){ loaded = r.data; LSX.set('offmyback', loaded); SY.at = r.at; SY.dirty = false; saveSY(); } setSyncState('ok'); } catch(e){ setSyncState('err'); } }
+  if (!IN_CLAUDE && SY && CAN_E2E && !isOldCode(SY.code)){ try { const r = await cloudGet(SY.code); if (r && r.at > (SY.at || 0) && (!SY.dirty || r.at > (SY.editedAt || 0))){ loaded = r.data; LSX.set('offmyback', loaded); SY.at = r.at; SY.dirty = false; saveSY(); } setSyncState('ok'); } catch(e){ setSyncState(e && e.locked ? 'locked' : 'err'); } }
   if (!IN_CLAUDE && /^#sync\//.test(location.hash)){ const c = location.hash.slice(6); history.replaceState(null, '', location.pathname); setTimeout(() => linkCode(c), 0); }
   if (loaded) state = Object.assign(EMPTY(), loaded);
   const fixChanged = applyDataFixes();
@@ -745,48 +745,186 @@ const LSX = { get(k,d){ try { const v = localStorage.getItem(k); return v == nul
 let SY = IN_CLAUDE ? null : LSX.get('omb-sync', null); // {code, at (cloud version we last saw), dirty, editedAt}
 let syncState = 'idle', syncT = null, syncBusy = false;
 const ALPH = 'abcdefghjkmnpqrstuvwxyz23456789';
-const newCode = () => [...crypto.getRandomValues(new Uint8Array(20))].map(b => ALPH[b % ALPH.length]).join('');
+const CODE_LEN = 24;  // codes made before encryption have 20 letters; that is how we tell them apart
+const newCode = (n = CODE_LEN) => [...crypto.getRandomValues(new Uint8Array(n))].map(b => ALPH[b % ALPH.length]).join('');
 const cleanCode = c => String(c || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const prettyCode = c => c.match(/.{1,4}/g).join('-');
 const syncLink = c => location.origin + location.pathname + '#sync/' + c;
 const saveSY = () => LSX.set('omb-sync', SY);
 function markDirty(){ if (!SY || GUEST) return; SY.dirty = true; SY.editedAt = Date.now(); saveSY(); clearTimeout(syncT); syncT = setTimeout(syncNow, 3000); }
-async function cloudGet(code){ const r = await fetch(SYNC_API + '/sync/' + code, {cache:'no-store'}); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
-async function cloudPut(code, data){ if (GUEST || isGuestData(data)) throw new Error('guest mode'); const at = Date.now(); const r = await fetch(SYNC_API + '/sync/' + code, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({at, data})}); if (!r.ok) throw new Error('HTTP ' + r.status); return at; }
+
+/* ---------- end-to-end encrypted sync ----------
+   The sync code never leaves your devices. From it each device works out two things:
+   a storage id (the only thing the sync service sees) and an AES-256-GCM key. Your data is encrypted
+   on the device before it's sent, so the service only ever stores scrambled bytes it can't read.
+
+   Moving off the old plaintext sync: codes made before this change were sent to the service as the storage
+   address, so the service knows them and they can't protect anything. The first updated device moves the data
+   to a NEW code (which is never sent anywhere), encrypts it there, and replaces the old plaintext copy with a
+   small note, locked with the old code, that tells your other devices the new code. After 14 days that note is
+   wiped too, so nothing readable is left. A device that missed the window can connect with the new link. */
+const CAN_E2E = !!(window.crypto && crypto.subtle && window.TextEncoder);
+const MOVE_DAYS = 14;
+let strayOld = null, syncGone = false;
+const isOldCode = c => c.length !== CODE_LEN;
+const TE = new TextEncoder(), TD = new TextDecoder();
+const b64 = buf => { const u = new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(String(s || '')), ch => ch.charCodeAt(0));
+const SYK = new Map();  // code -> Promise<{id, key}>, so the key work runs once per code
+function syncKeys(code){
+  if (!SYK.has(code)) SYK.set(code, (async () => {
+    const base = await crypto.subtle.importKey('raw', TE.encode(code), 'HKDF', false, ['deriveBits', 'deriveKey']);
+    const p = info => ({name:'HKDF', hash:'SHA-256', salt: TE.encode('off-my-back sync'), info: TE.encode('off-my-back sync v2 ' + info)});
+    const bits = await crypto.subtle.deriveBits(p('storage id'), base, 160);
+    const key = await crypto.subtle.deriveKey(p('data key'), base, {name:'AES-GCM', length:256}, false, ['encrypt', 'decrypt']);
+    return {id: [...new Uint8Array(bits)].map(b => b.toString(16).padStart(2, '0')).join(''), key};
+  })().catch(e => { SYK.delete(code); throw e; }));
+  return SYK.get(code);
+}
+// The record's id and time are sealed in too, so the service can't swap copies around without it showing.
+const aad = (tag, at) => TE.encode('omb-sync|' + tag + '|' + at);
+async function seal(key, tag, at, obj){
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({name:'AES-GCM', iv, additionalData: aad(tag, at)}, key, TE.encode(JSON.stringify(obj)));
+  return {omb:2, iv: b64(iv), ct: b64(ct)};
+}
+async function unseal(key, tag, at, box){
+  if (!box || box.omb !== 2) throw Object.assign(new Error('not encrypted'), {locked:true});
+  try { return JSON.parse(TD.decode(await crypto.subtle.decrypt({name:'AES-GCM', iv: unb64(box.iv), additionalData: aad(tag, at)}, key, unb64(box.ct)))); }
+  catch(e){ throw Object.assign(new Error('can’t unlock'), {locked:true}); }
+}
+async function rawGet(addr){ const r = await fetch(SYNC_API + '/sync/' + addr, {cache:'no-store'}); if (r.status === 404) return null; if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+async function rawPut(addr, body){ const r = await fetch(SYNC_API + '/sync/' + addr, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)}); if (!r.ok) throw new Error('HTTP ' + r.status); }
+// Encrypted copy for a new code: {at, data} or null if there's none yet.
+async function cloudGet(code){
+  const {id, key} = await syncKeys(code);
+  const r = await rawGet(id);
+  return r ? {at: r.at, data: await unseal(key, id, r.at, r.data)} : null;
+}
+async function cloudPut(code, data){
+  if (GUEST || isGuestData(data)) throw new Error('guest mode');
+  if (isOldCode(code)) throw new Error('old code');  // never write under a code the service has seen
+  const {id, key} = await syncKeys(code), at = Date.now();
+  await rawPut(id, {at, data: await seal(key, id, at, data)});
+  return at;
+}
+/* What's stored under an old code. Moved notes and wiped copies carry guest:true and at:0, so an old copy of the
+   app that's still open somewhere ignores them instead of loading them as your data. */
+async function oldGet(code){
+  const r = await rawGet(code);
+  if (!r || !r.data) return {kind:'none'};
+  if (r.data.moved){
+    if (!r.data.note) return {kind:'gone'};
+    try { const n = await unseal((await syncKeys(code)).key, 'moved|' + code, 0, r.data.note); return cleanCode(n.code).length === CODE_LEN ? {kind:'moved', to: cleanCode(n.code), until: +n.until || 0} : {kind:'gone'}; }
+    catch(e){ return {kind:'gone'}; }
+  }
+  if (isGuestData(r.data)) return {kind:'none'};
+  return {kind:'plain', at: +r.at || 0, data: r.data};
+}
+async function oldNote(code, to, until){ await rawPut(code, {at:0, data:{guest:true, moved:'encrypted', note: await seal((await syncKeys(code)).key, 'moved|' + code, 0, {code: to, until})}}); }
+const oldWipe = code => rawPut(code, {at:0, data:{guest:true, moved:'encrypted'}});
+// Kept apart from 'omb-sync' so an old copy of the app open in another tab can't erase it.
+const MV = () => LSX.get('omb-sync-moved', null);  // {from, to, until, wiped}
+const saveMV = m => LSX.set('omb-sync-moved', m);
 function syncLabel(){
   if (!SY) return 'Off';
   if (syncState === 'busy') return 'Syncing…';
+  if (syncState === 'locked') return 'Can’t unlock, check the code';
   if (syncState === 'err') return 'Couldn’t sync, will retry';
-  return SY.at ? 'On, synced ' + new Date(SY.at).toLocaleString('en-CA', {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}) : 'On';
+  return SY.at ? 'On, encrypted, synced ' + new Date(SY.at).toLocaleString('en-CA', {month:'short', day:'numeric', hour:'numeric', minute:'2-digit'}) : 'On, encrypted';
 }
 function setSyncState(s){ syncState = s; document.querySelectorAll('.syncstatus').forEach(e => e.textContent = syncLabel()); }
 function adopt(data){ if (GUEST || isGuestData(data)) return; state = Object.assign(EMPTY(), data); LSX.set('offmyback', state); }
-// Newest change wins: pull the cloud copy if it's newer than this device's last edit, otherwise push this device's copy.
+// Newest change wins, as before: take a cloud copy if it's newer than this device's last edit.
+function takeIfNewer(remote){
+  if (remote && remote.at > (SY.at || 0) && (!SY.dirty || remote.at > (SY.editedAt || 0))){ adopt(remote.data); SY.at = remote.at; SY.dirty = false; return true; }
+  return false;
+}
+/* This device still has an old code. Follow the note to the new code if another device already moved,
+   otherwise move the data to a new encrypted code ourselves. Returns true when the data changed. */
+async function leaveOldCode(){
+  const from = SY.code, old = await oldGet(from);
+  if (GUEST || !SY || SY.code !== from) return false;
+  const mv = MV();
+  if (old.kind === 'moved' || (mv && mv.from === from && mv.to)){
+    const to = old.kind === 'moved' ? old.to : mv.to, until = old.kind === 'moved' ? old.until : mv.until;
+    if (old.kind === 'plain') strayOld = old;  // an old copy of the app wrote here again: merge it in below
+    SY.code = to; saveMV({from, to, until, wiped: false}); saveSY();
+    return 'followed';
+  }
+  if (old.kind === 'gone'){ SY = null; LSX.set('omb-sync', null); syncGone = true; setSyncState('idle'); render(); return 'gone'; }
+  let changed = old.kind === 'plain' && takeIfNewer(old);
+  const to = newCode(), until = Date.now() + MOVE_DAYS * 864e5;
+  // Write the encrypted copy and read it back before touching the old one, so there's always a good copy.
+  const at = await cloudPut(to, state);
+  const back = await cloudGet(to);
+  if (!back || back.at !== at) throw new Error('check failed');
+  await oldNote(from, to, until);
+  SY.code = to; SY.at = at; SY.dirty = false; saveSY(); saveMV({from, to, until, wiped: false});
+  toast('Sync is now encrypted. Your other devices will switch over on their own');
+  return changed ? 'changed' : 'moved';
+}
+// For 14 days after a move, pick up anything an old copy of the app still writes under the old code. Then wipe it.
+async function watchOldCode(){
+  const mv = MV();
+  if (!mv || mv.wiped || mv.to !== SY.code) return false;
+  if (Date.now() > mv.until){ await oldWipe(mv.from); saveMV(Object.assign(mv, {wiped: true})); return false; }
+  const old = await oldGet(mv.from);
+  if (old.kind !== 'plain') return false;
+  const changed = takeIfNewer(old);
+  SY.dirty = true;                       // write the merged data back encrypted…
+  await oldNote(mv.from, mv.to, mv.until); // …and put the note back over the plaintext copy
+  return changed;
+}
 async function syncNow(){
-  if (!SY || GUEST) return;
+  if (!SY || GUEST || !CAN_E2E) return;
   if (syncBusy){ clearTimeout(syncT); syncT = setTimeout(syncNow, 2000); return; }
   syncBusy = true; clearTimeout(syncT); setSyncState('busy');
   try {
-    const remote = await cloudGet(SY.code); let changed = false;
+    let changed = false; const codeBefore = SY.code;
+    if (isOldCode(SY.code)){
+      const r = await leaveOldCode();
+      if (r === 'gone') return;
+      if (r === 'changed') changed = true;
+      if (r === 'changed' || r === 'moved'){ setSyncState('ok'); render(); return; }
+    }
+    const remote = await cloudGet(SY.code);
     if (GUEST){ setSyncState('idle'); return; }  // guest mode started while we waited: touch nothing
-    if (remote && remote.at > (SY.at || 0) && (!SY.dirty || remote.at > (SY.editedAt || 0))){ adopt(remote.data); SY.at = remote.at; SY.dirty = false; changed = true; }
+    if (takeIfNewer(remote)) changed = true;
+    if (strayOld){ if (takeIfNewer(strayOld)) changed = true; SY.dirty = SY.dirty || strayOld.at > (remote ? remote.at : 0); strayOld = null; }
+    if (await watchOldCode()) changed = true;
     if (SY.dirty || !remote){ SY.dirty = false; saveSY(); try { SY.at = await cloudPut(SY.code, state); } catch(e){ SY.dirty = true; throw e; } }
     saveSY(); setSyncState('ok');
-    if (changed) render();
-  } catch(e){ setSyncState('err'); clearTimeout(syncT); syncT = setTimeout(syncNow, 30000); }
+    if (changed || SY.code !== codeBefore) render();
+  } catch(e){ setSyncState(e && e.locked ? 'locked' : 'err'); clearTimeout(syncT); syncT = setTimeout(syncNow, e && e.locked ? 300000 : 30000); }
   finally { syncBusy = false; }
 }
 async function turnOnSync(){
-  SY = {code:newCode(), at:0, dirty:true, editedAt:Date.now()}; saveSY(); await syncNow();
-  if (syncState === 'err'){ SY = null; LSX.set('omb-sync', null); toast('Couldn’t reach the sync service. Try again'); } else toast('Sync is on');
+  if (!CAN_E2E){ toast('Sync needs the secure (https) site'); return; }
+  syncGone = false; SY = {code:newCode(), at:0, dirty:true, editedAt:Date.now()}; saveSY(); await syncNow();
+  if (syncState === 'err' || syncState === 'locked'){ SY = null; LSX.set('omb-sync', null); toast('Couldn’t reach the sync service. Try again'); } else toast('Sync is on');
   render();
 }
 async function linkCode(raw){
-  const code = cleanCode(raw); if (code.length < 16){ toast('That doesn’t look like a sync code'); return; }
+  if (!CAN_E2E){ toast('Sync needs the secure (https) site'); return; }
+  let code = cleanCode(raw); if (code.length < 16){ toast('That doesn’t look like a sync code'); return; }
   setSyncState('busy');
-  let remote; try { remote = await cloudGet(code); } catch(e){ setSyncState('err'); toast('Couldn’t reach the sync service. Try again'); return; }
+  let remote;
+  try {
+    if (isOldCode(code)){
+      const old = await oldGet(code);
+      if (old.kind === 'moved') code = old.to;
+      else if (old.kind === 'gone'){ setSyncState('idle'); toast('That link was replaced. Copy the new one from a synced device'); return; }
+      else if (old.kind === 'plain'){
+        // Not moved yet: take it, then let syncNow move it to a new encrypted code.
+        adopt(old.data); syncGone = false; SY = {code, at: old.at, dirty:false, editedAt:0}; saveSY();
+        applyAutopays(); ensureSnapshots(); animateNext = true; render(); await syncNow(); toast('This device is synced'); return;
+      } else { setSyncState('idle'); toast('We couldn’t find that sync code'); return; }
+    }
+    remote = await cloudGet(code);
+  } catch(e){ setSyncState(e && e.locked ? 'locked' : 'err'); toast(e && e.locked ? 'Couldn’t unlock the data with that code' : 'Couldn’t reach the sync service. Try again'); return; }
   if (!remote){ setSyncState('idle'); toast('We couldn’t find that sync code'); return; }
-  adopt(remote.data); SY = {code, at:remote.at, dirty:false, editedAt:0}; saveSY(); setSyncState('ok');
+  adopt(remote.data); syncGone = false; SY = {code, at:remote.at, dirty:false, editedAt:0}; saveSY(); setSyncState('ok');
   applyAutopays(); ensureSnapshots(); animateNext = true; render(); toast('This device is synced');
 }
 function syncPanel(sfx){
@@ -795,8 +933,8 @@ function syncPanel(sfx){
   const body = SY ? `<p class="small">Every device with this code shares the same data. Open the link on your phone or computer to connect it.</p>
       <div class="code num">${prettyCode(SY.code)}</div>
       <div class="btns"><button class="btn small primary" data-act="sync-copy">Copy link</button><button class="btn small" data-act="sync-now">Sync now</button><button class="btn small" data-act="sync-off">Turn off on this device</button></div>
-      <p class="hint">Keep the code private: anyone with it can see your data.</p>`
-    : `<p class="small">Turn on sync to see the same data on your phone and computer. You get a secret code to open on your other devices.</p>
+      <p class="hint">Your data is encrypted on this device before it’s sent, and the code never leaves your devices, so the sync service can’t read it. Keep the code private: anyone with it can see your data.</p>`
+    : `${syncGone ? '<p class="small"><b>Your sync code was replaced on another device.</b> Open Settings there, copy the sync link and open it here. Your data on this device is safe.</p>' : ''}<p class="small">Turn on sync to see the same data on your phone and computer. It’s encrypted end to end: you get a secret code to open on your other devices, and only they can read your data.</p>
       <div class="btns"><button class="btn small primary" data-act="sync-on">Turn on sync</button></div>
       <label for="sync-in${sfx}">Already have a code?</label><div class="row"><input id="sync-in${sfx}" placeholder="abcd-efgh-…" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn small" data-act="sync-link">Connect</button></div>
       <p class="hint">Connecting replaces what’s on this device with the synced data.</p>`;
@@ -2246,7 +2384,7 @@ function renderSettings(){
 
   h += `<h2>Sync and backup</h2><div class="folds" style="margin-top:0">${syncPanel('-s')}${dataPanel()}</div>`;
   h += `<h2>Guest mode</h2><div class="panel" style="margin-top:0">${row(GUEST ? 'You’re in guest mode' : 'Try it with sample data', GUEST ? 'Nothing here is saved' : 'Show the app to someone without showing your numbers', `<button class="btn small" data-act="${GUEST ? 'guest-off' : 'guest-on'}">${GUEST ? 'Leave' : 'Open'}</button>`)}</div>`;
-  h += `<p class="small muted" style="margin-top:22px">Off My Back runs in your browser and keeps your data on this device. It only leaves when you turn on sync or export a file.</p>`;
+  h += `<p class="small muted" style="margin-top:22px">Off My Back runs in your browser and keeps your data on this device. It only leaves when you turn on sync (encrypted on this device first, so the sync service can’t read it) or export a file.</p>`;
   el.innerHTML = h;
 }
 function addRule(){
