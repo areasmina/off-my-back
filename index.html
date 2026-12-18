@@ -2408,13 +2408,13 @@ const pushTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().time
 const b64uBytes = s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); return Uint8Array.from(b, c => c.charCodeAt(0)); };
 async function pushPut(ps, sub){
   const body = {endpoint: sub.endpoint, tz: pushTz(), slots: pushSlots()}, sig = JSON.stringify(body);
-  if (ps.sig === sig && Date.now() - (ps.at || 0) < 7 * 864e5) return true;   // unchanged and recently confirmed
+  if (ps.sig === sig && Date.now() - (ps.at || 0) < 864e5) return true;   // unchanged and confirmed in the last day
   const r = await fetch(PUSH_URL + '/push/' + ps.id, {method:'PUT', headers:{'Content-Type':'application/json'}, body: sig});
   if (!r.ok) throw new Error('push ' + r.status);
   LSX.set('omb-push', {id: ps.id, sig, at: Date.now()});
   return true;
 }
-/* Keeps the worker's copy of this device's times up to date. Cheap: it only calls out when something changed, or weekly. */
+/* Keeps the worker's copy of this device's times up to date. Cheap: it only calls out when something changed, or once a day. */
 let pushT = null;
 function pushSync(){ clearTimeout(pushT); pushT = setTimeout(pushSyncNow, 1500); }
 async function pushSyncNow(){
