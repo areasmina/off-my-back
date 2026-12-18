@@ -3579,6 +3579,7 @@ function gmailSetup(){
     setTimeout(() => { syncAlerts(true); syncBills(false); }, 300);
   }, g ? '<button type="button" class="btn" data-act="gs-off">Disconnect</button>' : '');
 }
+document.addEventListener('change', e => { const i = e.target.closest('[data-act="bank-multi"]'); if (!i || !i.files || !i.files.length) return; const list = [...i.files]; dlg.close('cancel'); bankPick(list); });
 document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act="gs-copy"],[data-act="gs-off"]'); if (!b) return;
   if (b.dataset.act === 'gs-off'){ e.preventDefault(); delete state.gmailScript; save(); dlg.close(); syncMsg('Gmail disconnected.'); return; }
@@ -3925,10 +3926,73 @@ function parseOFX(text){
   if (lb){ const v = money(tag(lb[1], 'BALAMT')), d = day(tag(lb[1], 'DTASOF')); if (v != null && isFinite(v)) ledger = {amt: Math.round((card ? Math.abs(v) : v) * 100) / 100, date: d}; }
   return {rows, ledger, card, last4: acct.replace(/\D/g, '').slice(-4)};
 }
+/* Bank files in one go: QFX/OFX files from Downloads (Chrome or Edge on a computer remembers the folder, so it's
+   one click after the first time) or several picked at once. Each file finds its card by the last 4 digits; rows
+   the app already has (same bank id, or same amount on that card within 3 days) and payments are left out. */
+const BANK_LINKS = [['CIBC','https://www.cibconline.cibc.com/'],['TD','https://easyweb.td.com/'],['Amex','https://www.americanexpress.com/en-ca/account/login'],['MBNA','https://service.mbna.ca/']];
+const FS_OK = !IN_CLAUDE && 'showDirectoryPicker' in window;
+const fsDb = () => new Promise((ok, no) => { const r = indexedDB.open('omb-fs', 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+async function fsGet(){ try { const db = await fsDb(); return await new Promise(ok => { const q = db.transaction('h').objectStore('h').get('downloads'); q.onsuccess = () => ok(q.result || null); q.onerror = () => ok(null); }); } catch(e){ return null; } }
+async function fsSet(h){ try { const db = await fsDb(); db.transaction('h', 'readwrite').objectStore('h').put(h, 'downloads'); } catch(e){} }
+async function bankFolder(pick){
+  let h = pick ? null : await fsGet();
+  try {
+    if (!h){ h = await window.showDirectoryPicker({id: 'omb-downloads', startIn: 'downloads', mode: 'read'}); await fsSet(h); }
+    if ((await h.queryPermission({mode: 'read'})) !== 'granted' && (await h.requestPermission({mode: 'read'})) !== 'granted'){ toast('Allow the folder to read your bank files'); return; }
+  } catch(e){ if (e && e.name !== 'AbortError') toast('Couldn’t open that folder'); return; }
+  const since = Date.now() - 45 * 864e5, files = [];
+  try {
+    for await (const [name, fh] of h.entries()){
+      if (fh.kind !== 'file' || !/\.(qfx|ofx|qbo)$/i.test(name)) continue;
+      const f = await fh.getFile(); if (f.lastModified < since || f.size > 5e6) continue;
+      files.push({name, text: await f.text(), at: f.lastModified});
+    }
+  } catch(e){ toast('Couldn’t read that folder. Pick it again.'); await fsSet(null); return; }
+  bankFilesDialog(files.sort((a,b) => b.at - a.at), h.name);
+}
+async function bankPick(list){ const files = []; for (const f of list){ if (f.size <= 5e6) files.push({name: f.name, text: await f.text(), at: f.lastModified}); } bankFilesDialog(files, null); }
+let bankSets = [];
+function bankFilesDialog(files, folder){
+  const near = (a,b) => Math.abs(new Date(a) - new Date(b)) <= 3*864e5;
+  const isPay = r => r.amt < 0 || /payment|paiement|thank you|e-?transfer|transfer|payroll|deposit|direct dep/i.test(r.desc);
+  bankSets = files.map(f => {
+    const o = parseOFX(f.text); if (!o || !o.rows.length) return null;
+    const d = o.last4 && state.debts.find(x => x.last4 && String(x.last4) === o.last4);
+    const method = d && methods().some(m => m.v === 'debt:' + d.id) ? 'debt:' + d.id : (o.card ? '' : 'debit');
+    return {name: f.name, o, method};
+  }).filter(Boolean);
+  const fresh = (set, method) => set.o.rows.filter(r => !isPay(r) && !state.tx.some(t => (r.fitid && t.fitid === r.fitid) || (t.method === method && Math.abs(t.amount - r.amt) < 0.005 && near(t.date, r.date))));
+  const opts = sel => `<option value="">Pick the card…</option>` + methods().filter(m => m.v !== 'cash').map(m => `<option value="${m.v}" ${m.v === sel ? 'selected' : ''}>${esc(m.l)}</option>`).join('');
+  const rows = bankSets.map((b, i) => {
+    const nw = b.method ? fresh(b, b.method).length : b.o.rows.filter(r => !isPay(r)).length;
+    return `<div class="prow" style="align-items:flex-start;flex-wrap:wrap"><span class="d"><span>${esc(b.name)}</span><span class="small muted">${b.o.rows.length} row${b.o.rows.length === 1 ? "" : "s"} · ${nw} new${b.o.ledger ? ' · balance ' + fmt.format(b.o.ledger.amt) + (b.o.ledger.date ? ' on ' + dayLabel(b.o.ledger.date) : '') : ''}</span></span>
+      <select name="bf-${i}" aria-label="Card for ${esc(b.name)}">${opts(b.method)}</select></div>`;
+  }).join('');
+  const links = `<p class="small" style="margin:6px 0 0">Get files: ${BANK_LINKS.map(([n,u]) => `<a href="${u}" target="_blank" rel="noopener">${n}</a>`).join(' · ')}. Pick <strong>QFX</strong>, <strong>Quicken</strong> or <strong>OFX</strong> when you download.</p>`;
+  const body = bankSets.length
+    ? `<p class="small">New charges go in with their categories guessed, and payments are left out. A card with a balance in its file is set to that balance, since the bank’s number already counts every charge.</p><div class="preview">${rows}</div>${links}`
+    : `<p class="small">No QFX or OFX files from the last 45 days${folder ? ` in <strong>${esc(folder)}</strong>` : ''}.</p>${links}`;
+  openDialog('Bank files', body, bankSets.length ? 'Import' : 'OK', fd => {
+    const done = [];
+    bankSets.forEach((b, i) => {
+      const method = fd.get('bf-' + i); if (!method) return;
+      const d = method.startsWith('debt:') ? state.debts.find(x => 'debt:' + x.id === method) : null;
+      const useLedger = !!(d && b.o.ledger);
+      const add = fresh(b, method);
+      add.forEach(r => { const t = {id:id(), src:'import', date:r.date, amount:Math.round(r.amt*100)/100, desc:r.desc, cat:guessCat(r.desc), method, affects: !useLedger, key: txKey(r.date, r.amt, r.desc)}; if (r.fitid) t.fitid = r.fitid; state.tx.push(t); applyTx(t, 1); });
+      let note = add.length + ' new';
+      if (useLedger && Math.abs(n(d.balance) - b.o.ledger.amt) > 0.004){ note += `, balance ${fmt.format(n(d.balance))} → ${fmt.format(b.o.ledger.amt)}`; d.balance = b.o.ledger.amt; }
+      done.push(methodLabel(method) + ' ' + note);
+    });
+    if (done.length){ logEntry('Bank files: ' + done.join('; ')); trimTx(); state.lastBankFiles = isoDay(today()); }
+    bankSets = [];
+  }, FS_OK && folder ? '<button type="button" class="btn" data-act="bank-folder-pick">Use another folder</button>' : '');
+}
 let impLedger = null;
 function importDialog(){
   impRows = []; impLedger = null;
   openDialog('Import from your bank', `<p class="small">On your bank’s website, download your recent transactions and choose the file here. Pick <strong>QFX / Quicken</strong> or <strong>OFX</strong> if your bank offers it: it carries the bank’s own ids, so nothing doubles up, and the real balance. CSV works too. Payments and deposits are left unticked.</p>
+    ${FS_OK ? `<div class="btns"><button type="button" class="btn small primary" data-act="bank-folder">Import bank files from Downloads</button></div><p class="hint" style="margin-top:4px">Reads every QFX or OFX file you downloaded in the last 45 days and matches each to its card. One click after the first time.</p>` : `<div class="btns"><label class="btn small" style="cursor:pointer">Several QFX files at once<input type="file" multiple accept=".qfx,.ofx,.qbo" data-act="bank-multi" hidden></label></div>`}
     <label for="i-acct">These transactions are from</label><select id="i-acct" name="method">${methods().filter(m => m.v !== 'cash').map(m => `<option value="${m.v}">${esc(m.l)}</option>`).join('')}</select>
     <label class="check" id="i-bal-wrap"><input type="checkbox" name="addBal" id="i-bal" checked> Add these charges to the card’s balance <span class="small muted">(untick if you already set the balance from your statement)</span></label>
     <label class="check" id="i-led-wrap" hidden><input type="checkbox" name="useLedger" id="i-led"> <span id="i-led-text"></span></label>
@@ -4005,6 +4069,7 @@ document.addEventListener('click', e => {
   if (a === 'trip-edit') tripEdit();
   if (a === 'trip-toggle' && state.trip){ state.trip.off = !state.trip.off; save(); render(); toast(state.trip.off ? 'Trip mode off' : 'Trip mode on'); }
   if (a === 'import') importDialog();
+  if (a === 'bank-folder' || a === 'bank-folder-pick'){ const pick = a === 'bank-folder-pick'; dlg.close('cancel'); bankFolder(pick); }
   if (a === 'sync') syncAlerts(true);
   if (a === 'gs-setup'){ dlg.close(); setTimeout(gmailSetup, 50); }
   if (a === 'review') reviewDialog();
