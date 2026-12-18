@@ -12,7 +12,7 @@
 <meta name="apple-mobile-web-app-title" content="Off My Back">
 <title>Off My Back</title>
 <!-- Where this page may load from and send to: itself, the sync service, and Google Apps Script for the optional Gmail sync. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://card-hunt.areasmina.workers.dev https://script.google.com https://script.googleusercontent.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://card-hunt.areasmina.workers.dev https://omb-push.areasmina.workers.dev https://script.google.com https://script.googleusercontent.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
 <link rel="preload" href="fonts/bricolage-latin.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 :root{
@@ -2363,7 +2363,7 @@ async function notifySlot(slot){
 let ciTimer = null;
 function scheduleCheckins(){
   clearTimeout(ciTimer); if (IN_CLAUDE) return;
-  writeDigest();
+  writeDigest(); pushSync();
   const nx = nextSlot(); if (!nx) return;
   ciTimer = setTimeout(async () => { await notifySlot(nx); if (tab === 'overview' && !dlg.open) render(); scheduleCheckins(); }, Math.min(2147483000, Math.max(1000, nx.at - Date.now() + 500)));
 }
@@ -2384,10 +2384,79 @@ async function enableNotify(){
   if (p !== 'granted'){ toast(p === 'denied' ? 'Notifications are blocked in your browser settings' : 'Notifications not turned on'); render(); return; }
   LSX.set('omb-notify', true); bgSync = await periodicState(); scheduleCheckins(); render(); toast('Notifications on');
 }
-async function disableNotify(){ LSX.set('omb-notify', false); bgSync = await periodicState(); writeDigestNow(); render(); toast('Notifications off on this device'); }
+async function disableNotify(){ await disablePush(true); LSX.set('omb-notify', false); bgSync = await periodicState(); writeDigestNow(); render(); toast('Notifications off on this device'); }
 async function testNotify(){
   const kind = new Date().getHours() < 15 ? 'am' : 'pm', r = cfg().report.hide ? {title:`Your ${SLOT_NAME[kind].toLowerCase()} is ready`, body:'Tap to see how you’re doing.'} : buildReport(kind, 0);
   if (!(await showNote(r.title, r.body, 'test'))) toast('Couldn’t show a notification here. Use the calendar reminder');
+}
+/* ---------- real push ----------
+   Without a push server a closed web app can't be woken up, and iPhone never wakes it at all. The free Off My Back
+   push worker (push/ in the repo, on Cloudflare's free plan) fills that gap without seeing any of your data: at each
+   check-in time it sends this device an EMPTY push, and the service worker shows the check-in from the digest above,
+   worked out here. All the worker stores is this browser's push address, your time zone and your check-in times. */
+const PUSH_URL = 'https://omb-push.areasmina.workers.dev';
+const PS = () => LSX.get('omb-push', null);                 // {id, sig, at} on this device, while push is on
+const pushable = () => !IN_CLAUDE && !GUEST && 'PushManager' in window && 'serviceWorker' in navigator && location.protocol === 'https:';
+let pushState = PS() ? 'on' : 'off';                        // on | off | busy | unset (worker not set up yet) | err
+function pushSlots(){
+  const r = cfg().report, all = [0,1,2,3,4,5,6], days = all.filter(w => r.days === 'weekdays' ? w > 0 && w < 6 : r.days === 'weekends' ? (w === 0 || w === 6) : true), out = [];
+  ['am','pm'].forEach(k => { if (r[k] && hm(r[k + 'At']) && days.length) out.push({k, t: r[k + 'At'], d: days}); });
+  if (r.wk && hm(r.wkAt)) out.push({k:'wk', t: r.wkAt, d: [0]});
+  return out;
+}
+const pushTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch(e){ return 'UTC'; } };
+const b64uBytes = s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function pushPut(ps, sub){
+  const body = {endpoint: sub.endpoint, tz: pushTz(), slots: pushSlots()}, sig = JSON.stringify(body);
+  if (ps.sig === sig && Date.now() - (ps.at || 0) < 7 * 864e5) return true;   // unchanged and recently confirmed
+  const r = await fetch(PUSH_URL + '/push/' + ps.id, {method:'PUT', headers:{'Content-Type':'application/json'}, body: sig});
+  if (!r.ok) throw new Error('push ' + r.status);
+  LSX.set('omb-push', {id: ps.id, sig, at: Date.now()});
+  return true;
+}
+/* Keeps the worker's copy of this device's times up to date. Cheap: it only calls out when something changed, or weekly. */
+let pushT = null;
+function pushSync(){ clearTimeout(pushT); pushT = setTimeout(pushSyncNow, 1500); }
+async function pushSyncNow(){
+  const ps = PS(); if (!ps || !pushable() || !notifyOn()) return;
+  try {
+    const reg = await swReady(), sub = reg && await reg.pushManager.getSubscription();
+    if (!sub){ LSX.set('omb-push', null); pushState = 'off'; if (tab === 'settings') render(); return; }   // the browser dropped it
+    await pushPut(ps, sub); pushState = 'on';
+  } catch(e){ /* offline: try again next time */ }
+}
+async function enablePush(){
+  if (!pushable()) return;
+  if (!notifyOn() || Notification.permission !== 'granted'){ await enableNotify(); if (!notifyOn()) return; }
+  pushState = 'busy'; render();
+  try {
+    const kr = await fetch(PUSH_URL + '/push/key').catch(() => null), key = kr && kr.ok ? (await kr.json()).key : '';
+    if (!key){ pushState = 'unset'; render(); return; }
+    const reg = await swReady(); if (!reg) throw new Error('no worker');
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options && sub.options.applicationServerKey){ const a = new Uint8Array(sub.options.applicationServerKey), b = b64uBytes(key); if (a.length !== b.length || a.some((v, i) => v !== b[i])){ await sub.unsubscribe(); sub = null; } }
+    if (!sub) sub = await Promise.race([reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64uBytes(key)}), new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 20000))]);
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
+    await pushPut({id, sig:'', at:0}, sub);
+    pushState = 'on'; writeDigestNow(); render(); toast('Push is on');
+  } catch(e){ pushState = 'err'; render(); toast('Couldn’t turn push on here'); }
+}
+async function disablePush(quiet){
+  const ps = PS(); LSX.set('omb-push', null); pushState = 'off';
+  try { if (ps) await fetch(PUSH_URL + '/push/' + ps.id, {method:'DELETE'}); } catch(e){}
+  try { const reg = await swReady(), sub = reg && await reg.pushManager.getSubscription(); if (sub) await sub.unsubscribe(); } catch(e){}
+  if (!quiet){ render(); toast('Push is off on this device'); }
+}
+function pushRow(row){
+  if (!pushable()) return '';
+  const sub = pushState === 'on' ? 'On. Check-ins arrive on time even with the app closed'
+    : pushState === 'busy' ? 'Turning on…'
+    : pushState === 'unset' ? 'The free push service isn’t set up yet (see push/README.md in the repo)'
+    : pushState === 'err' ? 'Couldn’t turn on in this browser. Notifications and the calendar reminder still work'
+    : isIOS() && !isStandalone() ? 'Add Off My Back to your Home Screen first, then turn it on there'
+    : 'Wakes this device at each check-in time, even when the app is closed';
+  const ctl = pushState === 'on' ? '<button class="btn small" data-act="push-off">Turn off</button>' : pushState === 'busy' || (isIOS() && !isStandalone()) ? '' : '<button class="btn small primary" data-act="push-on">Turn on</button>';
+  return row('Push', sub, ctl);
 }
 const APP_URL = 'https://areasmina.github.io/off-my-back/';
 function icsCheckins(){
@@ -2419,10 +2488,11 @@ const isIOS = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.pla
 const isStandalone = () => { try { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch(e){ return false; } };
 function notifyHowTo(){
   if (IN_CLAUDE) return 'Notifications work on the website version of Off My Back. Inside Claude you get the card on Home.';
+  if (pushState === 'on') return 'Push is on: at each check-in time the free push service wakes this device, and it shows the check-in it worked out from your data. If you haven’t opened the app for a day or so, it says your check-in is ready instead of showing old numbers.';
   if (isIOS()) return (isStandalone() ? '' : 'On iPhone, add Off My Back to your Home Screen first (Share, then Add to Home Screen), then turn notifications on from the installed app. ')
-    + 'Even then, iPhone only lets a web app notify you while it’s open, or through a paid-for push server, so for a reminder at an exact time use <strong>Add to calendar</strong>. Your calendar app rings at the time you pick and the reminder opens this page.';
+    + 'Then turn on <strong>Push</strong>: without it, iPhone only lets a web app notify you while it’s open. <strong>Add to calendar</strong> also works: your calendar app rings at the time you pick and the reminder opens this page.';
   if (bgSync === 'ok') return 'Your browser can check in in the background, even when Off My Back is closed. The exact time is up to your device (usually within a few hours), so the calendar reminder is better if you want it on the dot.';
-  return 'Notifications arrive while Off My Back is open or in a background tab. When it’s closed, your browser can’t wake it without a push server, so add the calendar reminder for an exact time. Installed on Android or desktop Chrome, it can also check in in the background.';
+  return 'Notifications arrive while Off My Back is open or in a background tab. When it’s closed, turn on Push so it arrives on time anyway, or add the calendar reminder. Installed on Android or desktop Chrome, it can also check in in the background.';
 }
 
 function renderSettings(){
@@ -2447,9 +2517,10 @@ function renderSettings(){
     ${row('On Home', 'A card at the top when a check-in is ready', '<span class="small muted">Always</span>')}
     ${row('Notifications', on ? 'On for this device' : perm === 'denied' ? 'Blocked. Allow them for this site in your browser settings' : perm === 'unsupported' ? 'This browser can’t show them' : 'Off on this device',
       IN_CLAUDE ? '' : on ? '<button class="btn small" data-act="ci-test">Test</button><button class="btn small" data-act="ci-notify-off">Turn off</button>' : perm === 'denied' || perm === 'unsupported' ? '' : '<button class="btn small primary" data-act="ci-notify">Turn on</button>')}
+    ${pushRow(row)}
     ${row('Calendar reminder', 'Rings at the exact time on any phone, even with the app closed', '<button class="btn small" data-act="ci-ics">Add to calendar</button>')}
     ${sw('report.hide', r.hide, 'Hide amounts in notifications', 'Lock screen shows “ready” instead of numbers')}
-    ${fold('set-how', 'How notifications work here', '', `<p class="small">${notifyHowTo()}</p><p class="small muted">Check-ins are worked out on this device from your own data. Nothing is sent to a server for them, and they’re free.</p>`, 'inline')}</div>`;
+    ${fold('set-how', 'How notifications work here', '', `<p class="small">${notifyHowTo()}</p><p class="small muted">Check-ins are worked out on this device from your own data, and they’re free. With push on, the push service only learns when to wake this device (your check-in times and time zone), never your numbers.</p>`, 'inline')}</div>`;
 
   h += `<h2>What’s in it</h2><div class="panel" style="margin-top:0">
     ${sw('report.show.spend', r.show.spend, 'What you can spend', 'Today’s allowance, or the trip’s')}
@@ -3842,6 +3913,8 @@ document.addEventListener('click', e => {
   if (a === 'ci-notify') enableNotify();
   if (a === 'ci-notify-off') disableNotify();
   if (a === 'ci-test') testNotify();
+  if (a === 'push-on') enablePush();
+  if (a === 'push-off') disablePush();
   if (a === 'ci-ics') icsCheckins();
   if (a === 'tips-reset'){ seenTips = {}; LSX.set('omb-tips', seenTips); toast('Tips will show again'); }
   if (a === 'guest-on') enterGuest();
