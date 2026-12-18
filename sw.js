@@ -2,9 +2,9 @@
 // network so the installed app gets updates right away; the saved copy is only used when there's no connection.
 // It also shows the daily check-in notifications. The page leaves a ready-made digest in the 'omb-data' cache
 // (the worker can't read localStorage); nothing is fetched from or sent to any server for this.
-const CACHE = 'offmyback-v8';
+const CACHE = 'offmyback-v9';
 const DATA = 'omb-data';
-const SHELL = ['./', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const SHELL = ['./', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/bricolage-latin.woff2', 'fonts/bricolage-latin-ext.woff2'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && k !== DATA).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {

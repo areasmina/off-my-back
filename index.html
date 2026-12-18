@@ -11,9 +11,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Off My Back">
 <title>Off My Back</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,700;12..96,800&display=swap" rel="stylesheet">
+<!-- Where this page may load from and send to: itself, the sync service, and Google Apps Script for the optional Gmail sync. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://card-hunt.areasmina.workers.dev https://script.google.com https://script.googleusercontent.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<link rel="preload" href="fonts/bricolage-latin.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 :root{
   --bg:#eef1f5; --surface:#ffffff; --ink:#1c2230; --muted:#5d6678; --line:#d5dae3;
@@ -54,6 +54,10 @@
 .sw-inline{display:inline-block;width:12px;height:12px;border-radius:50%;margin-right:8px}
 *,*::before,*::after{box-sizing:border-box}
 html{scroll-padding-top:env(safe-area-inset-top,0px)}
+/* Bricolage Grotesque (SIL Open Font License, see fonts/OFL.txt), served from this site so no font service sees each visit. */
+@font-face{font-family:"Bricolage Grotesque";font-style:normal;font-weight:200 800;font-display:swap;src:url(fonts/bricolage-latin-ext.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C4,U+2113,U+2C60-2C7F,U+A720-A7FF}
+@font-face{font-family:"Bricolage Grotesque";font-style:normal;font-weight:200 800;font-display:swap;src:url(fonts/bricolage-latin.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
+.sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:400 16px/1.5 "Bricolage Grotesque",system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:10;background:var(--bg)}
 h1,h2,h3,.num{font-family:"Bricolage Grotesque","Source Sans 3",system-ui,sans-serif}
@@ -958,9 +962,11 @@ function render(){
   if (tab === 'settings') renderSettings();
   const sec = $('#tab-' + tab);
   if ((state.debts.length || state.bills.length) && tab !== 'settings') sec.insertAdjacentHTML('afterbegin', tipHtml(grp) + segHtml(tab));
+  sec.insertAdjacentHTML('afterbegin', `<h2 class="sr-only">${SCREEN_NAME[tab] || ''}</h2>`);
   afterRender(sec);
 }
 
+const SCREEN_NAME = {overview:'Home', spend:'Spending this month', months:'Monthly reports', plan:'Payoff plan', budget:'Budget', debts:'My debts', settings:'Settings'};
 /* Months lives inside Spending, Plan inside Debts. */
 const GROUP = {months:'spend', plan:'debts'};
 const SEGS = {spend:[['spend','This month'],['months','Monthly reports']], debts:[['debts','My debts'],['plan','Payoff plan']]};
@@ -1040,7 +1046,7 @@ const weekdayLabel = iso => new Date(iso + 'T12:00:00').toLocaleDateString('en-C
 function forecastChart(fc){
   const W = 320, H = 110, pad = 10;
   const vals = fc.pts.map(p => p.bal), max = Math.max(...vals, 0), min = Math.min(...vals, 0), span = (max - min) || 1;
-  const x = d => d / fc.days * W, y = v => pad + (max - v) / span * (H - pad * 2);
+  const x = d => Math.min(W, Math.max(0, d / fc.days * W)), y = v => pad + (max - v) / span * (H - pad * 2);
   const line = fc.pts.map((p,i) => (i ? 'L' : 'M') + x(p.d).toFixed(1) + ' ' + y(p.bal).toFixed(1)).join(' ');
   const lowPt = fc.pts.reduce((a,b) => b.bal < a.bal ? b : a, fc.pts[0]);
   return `<svg class="chart" viewBox="0 -4 ${W} ${H + 14}" role="img" aria-label="Chequing over the next 30 days, lowest ${fmt0.format(fc.low)}">
